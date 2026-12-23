@@ -1,0 +1,8 @@
+cff-version: 1.2.0
+message: "Please cite BIO·X as below."
+title: "BIO·X: Ecological Intelligence Platform, Mumbai pilot"
+type: software
+authors:
+  - name: "Ar. Anish"
+version: "0.2"
+date-released: "2026-12-24"

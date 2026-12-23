@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en" data-satellite="off">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="author" content="Ar. Anish">
+<meta name="description" content="BIO·X: ecological site analysis to retain and protect the local ecosystem. Mumbai pilot.">
+<title>BIO·X — Mumbai pilot</title>
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,900;1,9..40,400&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<script type="importmap">{"imports": {"three": "./vendor/three/three.module.js"}}</script>
+<link rel="stylesheet" href="style.css?v=4.3.1">
+</head>
+<body>
+
+<!-- COVER -->
+<div id="cover">
+  <canvas id="cover-canvas" aria-hidden="true"></canvas>
+  <div class="cover-chrome">
+    <div class="cover-topline"><span>BIO·X Ecological Intelligence</span><span id="cover-clock">—</span></div>
+    <div class="cover-center">
+      <h1 class="cover-title">BIO·X</h1>
+      <div class="cover-sub">Ecological Intelligence Platform · India</div>
+      <div class="cover-goal">Site analysis to retain and protect the local ecosystem</div>
+    </div>
+    <div class="cover-credit">By Ar. Anish</div>
+    <div class="cover-live" id="cover-live"></div>
+    <div class="cover-frame"></div>
+    <button class="cover-scroll" id="cover-enter"><span class="cover-scroll-label">ENTER</span><span class="cover-scroll-chevron" aria-hidden="true">⌄</span></button>
+  </div>
+</div>
+
+<header>
+  <div class="brand">
+    <div class="brand-mark" aria-hidden="true">◈</div>
+    <div><div class="brand-word">BIO·X</div><div class="brand-sub">Ecological Intelligence Platform</div></div>
+  </div>
+
+  <form class="geo-search" id="goto">
+    <label for="coord" class="sr">Search a place or coordinates</label>
+    <input id="coord" placeholder="Place or coordinates" autocomplete="off" role="combobox" aria-expanded="false" aria-controls="place-menu" aria-autocomplete="list">
+    <button aria-label="Go">↵</button>
+    <div class="place-menu" id="place-menu" role="listbox" aria-label="Places" hidden></div>
+  </form>
+
+  <div class="state-select-wrap" id="state-wrap">
+    <button class="state-select" id="state-btn" aria-expanded="false" aria-controls="state-menu"><span class="dot"></span> Mumbai pilot ⌄</button>
+    <div class="state-menu" id="state-menu">
+      <div class="state-menu-item active">Greater Mumbai <span class="badge">LIVE</span></div>
+      <div class="state-menu-item disabled">Rest of Maharashtra <span class="badge">SOON</span></div>
+      <div class="state-menu-item disabled">Other states <span class="badge">LATER</span></div>
+    </div>
+  </div>
+
+  <div class="header-right">
+    <div class="local-time" id="localtime">LOCAL TIME —</div>
+    <nav>
+      <a class="active" href="#" data-nav="map">Map</a>
+      <a href="#" data-nav="species">Species</a>
+      <a href="#" data-nav="about">About</a>
+    </nav>
+  </div>
+</header>
+
+<div class="main">
+  <aside class="sidebar bracket-frame" aria-label="Data layers">
+    <div class="sidebar-label">Data layers</div>
+    <div id="layerlist"></div>
+    <div id="legend"></div>
+    <div class="sidebar-note">SOURCES — GBIF · COPERNICUS DEM · ESA WORLDCOVER · OPENSTREETMAP · IMD · KEW WCVP · GRIIS · IUCN · WIKIPEDIA</div>
+  </aside>
+
+  <div class="map-wrap bracket-frame">
+    <div id="map" aria-label="Map of the Mumbai area"></div>
+    <div class="map-hud" id="hud">MUMBAI PILOT · CLICK A SITE</div>
+    <div class="coord-readout" id="coords">19.2300°N · 72.8600°E</div>
+    <div class="view-toggle">
+      <button class="view-btn active" data-mode="2d" aria-pressed="true">2D</button>
+      <button class="view-btn" data-mode="3d" aria-pressed="false">3D</button>
+    </div>
+    <div class="view-toast" id="view-toast" role="status">Choose a site on the map first, then open 3D.</div>
+    <div id="view3d" hidden>
+      <div id="v3-stage"></div>
+      <div id="v3-base" role="group" aria-label="Ground picture" hidden><button class="view-btn active" data-base="map" aria-pressed="true">MAP</button><button class="view-btn" data-base="sat" aria-pressed="false">SATELLITE</button></div>
+      <details class="v3-panel" id="v3-panel" open><summary>Layers and key</summary><div id="v3-layers" role="group" aria-label="What to show in 3D"></div><div id="v3-key"></div></details>
+      <details class="v3-panel" id="v3-plants"><summary>Suggested plants</summary>
+        <label><input type="checkbox" id="v3-planton"> Show native plants on the plot</label><div id="v3-plantlist"></div>
+      </details>
+      <div id="v3-right">
+      <details class="v3-panel" id="v3-sun"><summary>Sun and shade</summary>
+        <label><input type="checkbox" id="v3-sunon"> Show the real sun</label>
+        <div id="v3-sunbody" class="off">
+          <div class="v3-line"><select id="v3-month" aria-label="Month"></select><button id="v3-play">Play the day</button></div>
+          <input type="range" id="v3-hour" step="any" aria-label="Time of day">
+          <div id="v3-time"></div><div id="v3-rise" class="soft"></div>
+          <div id="v3-sunsite"></div>
+          <label><input type="checkbox" id="v3-sunmap"> Colour the ground by hours of sun</label><div id="v3-sunkey"></div>
+        </div>
+      </details>
+      <details class="v3-panel" id="v3-wind"><summary>Wind path</summary>
+        <label><input type="checkbox" id="v3-windon"> Show the wind</label>
+        <div id="v3-windbody" class="off">
+          <div class="v3-line"><select id="v3-sea" aria-label="Season"></select></div><div class="v3-line"><select id="v3-day" aria-label="Time of day"></select></div>
+          <div id="v3-windfrom"></div><div id="v3-windsite"></div>
+          <label><input type="checkbox" id="v3-windmap" checked> Colour the ground by wind speed</label><div id="v3-windkey"></div><p id="v3-windnote" class="soft"></p>
+        </div>
+      </details>
+      <details class="v3-panel" id="v3-build"><summary>Your building</summary><div id="v3-design"></div></details>
+      </div>
+      <div id="v3-draw" hidden><div id="v3-say" role="status"></div><div class="v3-line"><label><input type="checkbox" id="v3-square" checked> Square corners</label><button id="v3-undo">Undo</button><button id="v3-finish">Finish</button><button id="v3-cancel">Cancel</button></div></div>
+      <div id="v3-tools"><button data-v3="home">Reset view</button><button data-v3="top">From above</button><button data-v3="save">Save picture</button></div>
+      <div id="v3-north" aria-hidden="true">▲<b>N</b></div>
+      <div id="v3-note"></div><div class="v3-wait">Building the 3D model…</div>
+    </div>
+  </div>
+
+  <main class="panel bracket-frame" id="panel">
+    <div class="panel-top">
+      <div class="sidebar-label">Study radius</div>
+      <div class="radius-row" role="group" aria-label="Radius" id="radius">
+        <button data-r="500">500 m</button><button data-r="1000">1 km</button><button data-r="2000">2 km</button><button data-r="5000">5 km</button>
+      </div>
+      <div id="plot-tools"></div>
+      <p id="place-note" class="soft" role="status"></p>
+      <p id="msg" role="status"></p>
+    </div>
+    <div id="out">
+      <div class="panel-empty">
+        <div class="panel-empty-mark" aria-hidden="true">◈</div>
+        <div class="panel-empty-title">No site selected</div>
+        <div class="panel-empty-text">Click anywhere inside the dotted circle, or draw your plot boundary, for terrain, water, habitat and the species recorded around it.</div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- ONE-PAGE REPORT -->
+<div id="report" role="dialog" aria-modal="true" aria-label="Site report" hidden>
+  <div class="rep-bar">
+    <input id="rep-name" placeholder="Project name" aria-label="Project name" maxlength="70"><input id="rep-by" placeholder="Prepared by" aria-label="Prepared by" maxlength="50">
+    <span class="rep-mode" role="group" aria-label="Report type"><button data-mode-r="full" aria-pressed="true">Research report</button><button data-mode-r="brief" aria-pressed="false">One page</button></span>
+    <button id="rep-print" class="pill go">Save as PDF or print</button><button id="rep-close" class="pill">Close</button><span id="rep-wait" role="status"></span>
+  </div>
+  <div class="rep-main"><aside id="rep-layers" aria-label="Map layers"></aside><div class="rep-scroll"><div id="rep-pages"></div></div></div>
+</div>
+
+<!-- CATALOGUE CARD / ABOUT -->
+<div class="catalog-overlay" id="catalog" hidden>
+  <div class="catalog-card" role="dialog" aria-modal="true" aria-labelledby="cat-title" tabindex="-1">
+    <div class="catalog-nav"><span id="cat-nav">Species</span><button class="close-x" id="cat-close" aria-label="Close">✕</button></div>
+    <div id="cat-body"></div>
+  </div>
+</div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="app.js?v=4.3.1"></script>
+<script src="cover.js?v=4.3.1"></script>
+</body>
+</html>
