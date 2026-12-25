@@ -189,7 +189,9 @@ const LAYERS = [
   ['Ecology', 'Forest reserves*', '#1e6b36', () => L.geoJSON(D.reserves, {interactive: false, style: f => ({color: isEsz(f) ? '#c77d0a' : '#1e6b36', weight: 2, dashArray: isEsz(f) ? '6 5' : null, fillOpacity: isEsz(f) ? .05 : .2})}), () => [['#1e6b36', 'National park or sanctuary'], ['#c77d0a', 'Eco-sensitive zone'], ['transparent', '* not official boundaries']]],
   ['City', 'BMC wards', '#7a5bb0', () => L.geoJSON(D.wards, {interactive: false, style: {color: '#7a5bb0', weight: 2, fillOpacity: .03}, onEachFeature: (f, l) => l.bindTooltip(f.properties.ward, {permanent: true, direction: 'center', className: 'river-name'})}), () => [['#7a5bb0', 'Ward edge, not official']]],
   ['City', 'Road network', '#46453E', roadLayer, () => [...NET.slice(1, 3).map(q => [q[1], q[0]]), [NET[3][1], 'Street, when zoomed in'], [NET[4][1], 'Service lane, zoomed in more']]],
+  ['City', 'DP 2034 sheet', '#e69800', () => new DpSheet(), () => DPKEY],
 ];
+if (DP.off) LAYERS.splice(LAYERS.findIndex(q => q[1] === 'DP 2034 sheet'), 1);
 if (!HAS_SAT) LAYERS.splice(LAYERS.findIndex(q => q[1] === 'Satellite view'), 1);
 const live = {};
 const isOn = n => live[n] && map.hasLayer(live[n]);
@@ -219,21 +221,93 @@ const moreOf = (l, f, n) => (l.length ? f(l.slice(0, n)) : '') + (l.length > n ?
 document.addEventListener('toggle', e => { const k = e.target.dataset?.fold; if (k && e.target.isConnected) openFolds[e.target.open ? 'add' : 'delete'](k); }, true);
 
 /* ---------- rain and flooding ---------- */
-// India Meteorological Department, Santacruz station, 1991 to 2020 averages, as listed on Wikipedia
-const RAIN = [0.2, 0.2, 0.1, 0.1, 7.3, 526.3, 919.9, 560.8, 383.5, 91.3, 11.0, 1.6], RAINDAYS = 79;
-const rainYear = Math.round(RAIN.reduce((a, b) => a + b, 0)), rainWet = Math.round(RAIN.slice(5, 9).reduce((a, b) => a + b, 0) / rainYear * 100), rainDry = Math.round(RAIN.reduce((a, b, i) => a + (i > 9 || i < 5 ? b : 0), 0));
+// India Meteorological Department averages, 1991 to 2020, as listed on Wikipedia. Colaba agrees within 2% with the Japan Meteorological Agency's table
+const STATIONS = [
+  {n: 'Santacruz', lat: 19.1, lon: 72.85, days: 79, mm: [0.2, 0.2, 0.1, 0.1, 7.3, 526.3, 919.9, 560.8, 383.5, 91.3, 11.0, 1.6]},
+  {n: 'Colaba', lat: 18.9, lon: 72.82, days: 76, mm: [0.6, 0.4, 0.7, 0.2, 15.9, 506.0, 768.5, 471.9, 355.6, 81.7, 8.5, 3.4]},
+];
+let station, RAIN, RAINDAYS, rainYear, rainWet, rainDry;
+// use the weather station nearest to the site
+function setRain() {
+  const far = q => site ? metres(site.lat, site.lon, q.lat, q.lon) : 0;
+  station = STATIONS.reduce((a, b) => far(b) < far(a) ? b : a); RAIN = station.mm; RAINDAYS = station.days;
+  const sum = f => RAIN.reduce((t, v, i) => t + (f(i) ? v : 0), 0);
+  rainYear = Math.round(sum(() => true)); rainWet = Math.round(sum(i => i > 4 && i < 9) / rainYear * 100); rainDry = Math.round(sum(i => i > 9 || i < 5));
+}
+/* ---------- where the rain goes: roofs, paving and open ground in the plot ---------- */
+// share of the rain that runs off, lowest and highest published figure.
+// Roofs, concrete and soil: Rainwater Harvesting Trainers' Manual (KUIDFC, Karnataka). Trees, planted and bare ground: Raghunath (1995)
+const SURFACE = {
+  roof: ['Roofs on the map', '#8a5a44', .8, .9], paved: ['Roads and other built-up ground', '#8d877b', .6, .8], tree: ['Trees', '#2f7d3b', .1, .2],
+  green: ['Grass and other open ground', '#b9c95e', .1, .6], bare: ['Bare ground', '#c9b48a', .2, .8], wet: ['Water and mangroves', '#3f86cf', 0, 0],
+};
+const ROADW = [0, 18, 12, 6.4, 4], builtFiles = {}; // rough road widths in metres, and building outlines
+const loadBuilt = h => builtFiles[h[0]] ??= zbin('buildings' + h[0], Uint16Array).catch(e => { delete builtFiles[h[0]]; throw e; });
+async function plotWater() {
+  const q = plot; if (!q || q.water) return;
+  const xs = q.pts.map(a => a[1]), ys = q.pts.map(a => a[0]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), k = kx(y0), pad = 12;
+  const files = await Promise.all([...HALVES.filter(h => h[1] === 19.1 ? y1 > 19.095 : y0 < 19.105).map(async h => [await loadBuilt(h), h[1]]), loadRoads()]); files.pop();
+  const w = (x1 - x0) * k, h = (y1 - y0) * KY, s = Math.max(.5, Math.sqrt(w * h / 60000)), nx = Math.ceil(w / s), ny = Math.ceil(h / s), g = new Uint8Array(nx * ny); // 1 roof, 2 road
+  const fill = (pts, v) => { // pts in squares; even-odd fill, row by row
+    const lo = Math.max(0, Math.floor(Math.min(...pts.map(p => p[1])))), hi = Math.min(ny - 1, Math.ceil(Math.max(...pts.map(p => p[1]))));
+    for (let r = lo; r <= hi; r++) { const c = [], y = r + .5; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) { const [ax, ay] = pts[i], [bx, by] = pts[j]; if ((ay > y) !== (by > y)) c.push(ax + (y - ay) / (by - ay) * (bx - ax)); } c.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < c.length; i += 2) for (let x = Math.max(0, Math.ceil(c[i] - .5)); x + .5 < c[i + 1] && x < nx; x++) g[r * nx + x] = v; }
+  };
+  const at = (lon, lat) => [(lon - x0) * k / s, (y1 - lat) * KY / s];
+  D.net.forEach((ls, c) => { const half = ROADW[c] / 2 / s; for (const l of ls) for (let i = 1; i < l.length; i++) {
+    const a = l[i - 1], b = l[i]; if (Math.max(a[0], b[0]) < x0 - pad / k || Math.min(a[0], b[0]) > x1 + pad / k || Math.max(a[1], b[1]) < y0 - pad / KY || Math.min(a[1], b[1]) > y1 + pad / KY) continue;
+    const [ax, ay] = at(...a), [bx, by] = at(...b), d = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / d * half, uy = (by - ay) / d * half;
+    fill([[ax - uy - ux, ay + ux - uy], [bx - uy + ux, by + ux + uy], [bx + uy + ux, by - ux + uy], [ax + uy - ux, ay - ux - uy]], 2);
+  } });
+  for (const [b, from] of files) for (let i = 0; i < b.length;) {
+    const m = b[i + 1], t = i + 2; i = t + m * 2; let far = true; const pts = [];
+    if (Math.abs(72.76 + b[t] * 5e-6 - (x0 + x1) / 2) * k > w / 2 + 600 || Math.abs(from + b[t + 1] * 5e-6 - (y0 + y1) / 2) * KY > h / 2 + 600) continue;
+    for (let j = 0; j < m; j++) { const p = at(72.76 + b[t + j * 2] * 5e-6, from + b[t + j * 2 + 1] * 5e-6); pts.push(p); if (p[0] > -600 / s && p[1] > -600 / s) far = false; }
+    if (!far) fill(pts, 1);
+  }
+  const n = {roof: 0, paved: 0, tree: 0, green: 0, bare: 0, wet: 0}; let all = 0;
+  for (let r = 0; r < ny; r++) for (let c = 0; c < nx; c++) {
+    const lon = x0 + (c + .5) * s / k, lat = y1 - (r + .5) * s / KY; if (!inRing(lat, lon, q.ring)) continue; all++;
+    const v = g[r * nx + c], l = coverAt(lat, lon);
+    n[v === 1 ? 'roof' : v === 2 || l === 50 ? 'paved' : l === 10 ? 'tree' : l === 60 ? 'bare' : l === 80 || l === 90 || l === 95 ? 'wet' : 'green']++;
+  }
+  for (const key in n) n[key] *= q.m2 / (all || 1);
+  q.water = n;
+}
+const tidy = v => (+v.toPrecision(2)).toLocaleString('en-IN'), span = (a, b) => tidy(a) === tidy(b) ? tidy(a) : `${tidy(a)} to ${tidy(b)}`;
+const litres = (m2, mm, f) => m2 * mm * f / 1000; // cubic metres
+function runoff(n, hard) { // hard: as if all open ground were paved
+  let lo = 0, hi = 0; for (const k in SURFACE) { const q = hard && ['tree', 'green', 'bare'].includes(k) ? SURFACE.paved : SURFACE[k]; lo += litres(n[k], rainYear, q[2]); hi += litres(n[k], rainYear, q[3]); } return [lo, hi];
+}
+const roofWords = a => a >= 1 ? `<b>${span(litres(a, rainYear, .8), litres(a, rainYear, .9))} cubic metres</b> a year from ${tidy(a)} sq m of roof.${a <= 2500 ? ` A 10,000 litre tank fills after about ${Math.round(10000 / (a * .8))} mm of rain on it.` : ''}` : 'Type a roof area to see what it could collect.';
+const WATERNOTE = 'A rough estimate from average rain and published runoff shares, not checked on any site. 1 cubic metre is 1,000 litres. Soil soaked by days of heavy rain sheds more than this. Do not size drains with it, because drains depend on the hardest hour of rain. Buildings missing from OpenStreetMap count as paved or open ground.';
+function waterTable(n) {
+  const l = Object.entries(SURFACE).filter(([k]) => n[k] >= plot.m2 * .005), land = plot.m2 - n.wet, [a, b] = runoff(n), [c, d] = runoff(n, true), open = n.tree + n.green + n.bare;
+  if (land < plot.m2 * .05) return '<p>This plot is almost all water or mangroves, so no runoff is worked out.</p>';
+  return `<div class="bar">${l.map(([k, q]) => `<i style="width:${n[k] / plot.m2 * 100}%;background:${q[1]}"></i>`).join('')}</div>
+    <table class="water"><tr><th>Ground</th><th>Sq m</th><th>Rain that runs off</th></tr>${l.map(([k, q]) => `<tr><td><i style="background:${q[1]}"></i>${q[0]}</td><td>${tidy(n[k])}</td><td>${k === 'wet' ? 'Not counted' : `${Math.round(q[2] * 100)} to ${Math.round(q[3] * 100)}%`}</td></tr>`).join('')}</table>
+    <p><b>Runs off now:</b> about ${span(a, b)} cubic metres a year.${open > land * .05 ? ` <b>If all the open ground were paved:</b> ${span(c, d)}.` : ' Almost all the ground is already hard.'}</p>`;
+}
+function drawWater() {
+  const el = $('#water'); if (!el || !plot) return; const n = plot.water;
+  if (!n) { el.innerHTML = '<p class="soft">Working out the roofs and paving…</p>'; const q = plot; plotWater().then(() => { if (plot === q) drawWater(); }).catch(() => { const e = $('#water'); if (e && plot === q) e.innerHTML = '<p class="soft">The building or road outlines could not be loaded. Choose the site again to retry.</p>'; }); return; }
+  if (n.wet > plot.m2 * .95) { el.innerHTML = waterTable(n); return; }
+  el.innerHTML = `${waterTable(n)}<h3>What a roof could collect</h3><label class="roof-in">Roof area <input type="number" id="roof-m2" min="0" max="${Math.round(plot.m2)}" step="10" value="${Math.round(n.roof)}"> sq m</label><p id="roof-out">${roofWords(n.roof)}</p>
+    <ul class="protect"><li>${rainWet}% of this comes from June to September. Unless the tank is very large, plan to use it in the monsoon and lead the rest into the ground.</li><li>Let the first rain of the season wash the roof before you collect.</li><li>Near the creek or the sea, groundwater can be salty or close to the surface. Test it before you build a recharge pit.</li></ul><p class="soft">${WATERNOTE}</p>`;
+  $('#roof-m2').oninput = e => { const v = Math.max(0, +e.target.value || 0); $('#roof-out').innerHTML = v > plot.m2 ? 'This roof is larger than the plot.' : roofWords(v); };
+}
 const lowGround = c => c.hand != null && c.hand <= 3 && c.flow <= 300 && c.lc !== 80;
 const handText = c => c.lc === 80 ? 'Water' : c.hand == null ? 'Not known' : c.hand < 1 ? 'Less than 1 m' : `About ${Math.round(c.hand)} m`;
 const catchText = () => plot ? `About ${(+(plot.m2 * rainYear / 1000).toPrecision(2)).toLocaleString('en-IN')} cubic metres of rain fall on this plot in an average year.` : '';
 const rainFig = () => columns(RAIN.map(v => Math.round(v)), MON.map(m => m[0]), {on: month - 1, label: 'Average rain by month in millimetres', w: 300});
 const FLOODNOTE = 'Do not read this as flood risk. We tested it against 26 known flooding spots and it could not tell them from other streets, because drains and subways decide most street flooding. Ask the municipal corporation for flood history and the official flood line.';
 const rainAdvice = c => `<li>Almost no rain falls from November to May, about ${rainDry} mm. New plants need watering through at least their first dry season, unless they cope with drought.</li><li>Let the monsoon soak in: keep open soil, and lead roof and path water to planted hollows.</li>${lowGround(c) ? '<li>This is low ground near a stream. Prefer plants marked "stands flooding".</li>' : ''}`;
-const stationText = () => { const d = metres(site.lat, site.lon, 19.1, 72.85) / 1000; return d < 3 ? 'close by' : `about ${Math.round(d)} km away`; };
-const rainSection = c => `<section>${folded('rain', 'Rain and flooding', `${rainYear.toLocaleString('en-IN')} mm a year, ${rainWet}% from June to September`, `${rainFig()}<p class="soft">Average rain by month, in mm. Red: this month.</p>
+const stationText = () => { const d = metres(site.lat, site.lon, station.lat, station.lon) / 1000; return d < 3 ? 'close by' : `about ${Math.round(d)} km away`; };
+const rainSection = c => `<section>${folded('rain', 'Rain, runoff and flooding', `${rainYear.toLocaleString('en-IN')} mm a year, ${rainWet}% from June to September`, `${rainFig()}<p class="soft">Average rain by month, in mm. Red: this month.</p>
     ${row('Rain in a year', `${rainYear.toLocaleString('en-IN')} mm on ${RAINDAYS} rainy days`)}${row('June to September', rainWet + '% of it')}${row('Height above nearest stream', handText(c))}
-    ${plot ? `<p>${catchText()}</p>` : ''}<ul class="protect">${rainAdvice(c)}</ul>
+    ${plot ? `<p>${catchText()}</p><h3>Where the rain goes · estimate</h3><div id="water"></div>` : '<p class="soft">Draw your plot to see how much rain its roofs could collect and how much runs off.</p>'}<ul class="protect">${rainAdvice(c)}</ul>
     <p><b>Flooding:</b> ${FLOODNOTE}</p>
-    <p class="soft">Rain is from the Santacruz weather station, ${stationText()}. Rain differs across the city.</p>`)}</section>`;
+    <p class="soft">Rain is from the ${station.n} weather station, ${stationText()}. Rain differs across the city.</p>`)}</section>`;
 
 /* ---------- green corridors ---------- */
 const PATCH = {big: '#2f7d3b', small: '#a3c585'}, LINKS = {main: '#c2410c', other: '#f0954a'};
@@ -576,6 +650,7 @@ function checkReport(R) {
   return `<h2>5 · Site checklist · draft</h2><p>Work from top to bottom: check first, then keep, protect, and only then plant.</p><div class="r-two r-even">${col(['ask', 'keep'])}${col(['protect', 'plant'])}</div><h3>Notes from the site visit</h3><div class="r-notes"></div><p class="cap">${CHECKNOTE}</p>`;
 }
 function render() {
+  setRain();
   const c = conditions(), water = c.lc === 80;
   const edge = !inRing(site.lat, site.lon, D.area) || segDist(site.lat, site.lon, D.area) < radius;
   const noisy = c.lc === 50 ? ', unreliable because of buildings' : '';
@@ -615,12 +690,13 @@ function render() {
   ${beeSection(c)}
   <section id="season"></section>
   ${linkSection(c)}
+  ${planSection()}
   ${rainSection(c)}
   <section>${folded('sure', 'How sure is this?', 'What to trust, and what to check', `<ul class="protect sure"><li>No record does not mean a species is absent. Few people record wildlife on most plots.</li><li><b>Birds expected here:</b> tested on 99 surveyed places the method had not seen. Birds it called likely were really recorded there about 9 times in 10.</li><li><b>Plants to add:</b> they follow habitat rules, because there are too few records to test. They are native to India by at least one source.</li><li><b>Food for birds, butterflies and bees:</b> from published studies, many from other regions.</li><li><b>Nesting and other advice:</b> general principles. An ecologist must check them.</li><li>Most plant, insect and animal records are licensed for non-commercial use only.</li></ul>`)}</section>`;
   renderExpected.c = c; renderExpected.E = null;
   renderIdeas(c);
   document.querySelectorAll('#bees [data-key]').forEach(b => b.onclick = () => openCard(D.byKey.get(b.dataset.key), null));
-  renderSpecies(); renderExpected(); renderSeason();
+  renderSpecies(); renderExpected(); renderSeason(); drawWater(); drawPlan();
 }
 const count = g => g !== 'Birds' ? found[g].length : birds.state === 'ok' ? birds.list.length : birds.state === 'load' ? '…' : '?';
 function renderSpecies() {
@@ -1000,8 +1076,8 @@ async function openCard(s, n) {
 function about() {
   openModal('About BIO·X', `<div class="about">
     <h3>Goal</h3><p>Help retain and preserve the local ecosystem. Every layer is here because it explains which species can live on a site and how a design can protect them.</p>
-    <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from 2021, streams and watersheds calculated from terrain.</li></ul>
-    <h3>Please keep in mind</h3><ul><li>No record does not mean a species is absent.</li><li>Ward edges come from OpenStreetMap and are not official.</li>${document.documentElement.dataset.wind === 'off' ? '' : '<li>Wind paths are a simplified simulation, using NASA POWER wind for 2021 to 2025.</li>'}<li>Locations of threatened species are hidden to protect them.</li><li>Forest reserve boundaries come from OpenStreetMap and are not official.</li><li>Seasons come from dated sightings and volunteer flowering notes. They do not show breeding.</li><li>Slope and aspect are unreliable inside the built-up city.</li><li>Native status, planting ideas and protection advice need review by a botanist or ecologist.</li><li>Soil is a rough estimate from a worldwide model, and does not cover the south of the city yet. Aquifers are not available yet.</li><li>Rain is from the Santacruz weather station. The app does not predict flooding.</li><li>Green corridors are draft links. The exact routes are not proven.</li></ul>
+    <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from 2021, streams and watersheds calculated from terrain.</li><li>Land cover: we compared 142 random places with satellite pictures. The map was right on about 73% of the area. It blurs single trees, lanes and small buildings.</li><li>Rain collection and runoff use published shares for roofs, paving and soil. They are rough and not checked on any site.</li></ul>
+    <h3>Please keep in mind</h3><ul><li>No record does not mean a species is absent.</li><li>Ward edges come from OpenStreetMap and are not official.</li>${document.documentElement.dataset.wind === 'off' ? '' : '<li>Wind paths are a simplified simulation, using NASA POWER wind for 2021 to 2025.</li>'}${DP.off ? '' : '<li>Planning details are read live from the map service of BMC’s DP 2034 page. They are not a DP remark. Get the official remark before you design.</li>'}<li>Locations of threatened species are hidden to protect them.</li><li>Forest reserve boundaries come from OpenStreetMap and are not official.</li><li>Seasons come from dated sightings and volunteer flowering notes. They do not show breeding.</li><li>Slope and aspect are unreliable inside the built-up city.</li><li>Native status, planting ideas and protection advice need review by a botanist or ecologist.</li><li>Soil is a rough estimate from a worldwide model, and does not cover the south of the city yet. Aquifers are not available yet.</li><li>Rain is from the Santacruz weather station. The app does not predict flooding.</li><li>Green corridors are draft links. The exact routes are not proven.</li></ul>
     <h3>Who made it</h3><p>Concept and design by Ar. Anish. BIO·X, Mumbai pilot, first draft, 2026. Please name BIO·X and the maker when you show or cite it.</p>
     <h3>Sources</h3><p class="soft">GBIF.org · Kew World Checklist of Vascular Plants · GRIIS India · IUCN Red List via GBIF · HOSTS, Natural History Museum London · Global Biotic Interactions (GloBI) · Wikidata and Wikipedia · Copernicus DEM · ESA WorldCover 2021 · OpenLandMap-soildb · India Meteorological Department · ${HAS_SAT ? 'Esri World Imagery · ' : ''} OpenStreetMap contributors. The full list is in the project's references document.</p>
     <p class="soft">Most precisely located species records are licensed for non-commercial use only.</p></div>`);
@@ -1342,12 +1418,13 @@ function fullReport(R) {
     <div class="tiles">${plot ? tile('area', plot.m2 < 1e5 ? Math.round(plot.m2).toLocaleString('en-IN') : (plot.m2 / 1e4).toFixed(0), plot.m2 < 1e5 ? 'sq m plot' : 'hectare plot') : tile('area', c.h + ' m', 'above sea level')}${tile('tree', pct(tree), 'tree cover')}${tile('leaf', found.Plants.length, 'plants')}${tile('bird', R.birdN, 'birds')}${tile('bug', found.Insects.length, 'insects')}${tile('paw', found.Animals.length, 'other animals')}</div>
     <div class="r-two r-cover"><figure class="fig"><img src="${R.img}" alt="Site plan"><figcaption><b>Figure ${++fig}.</b> Site plan. Red: ${plot ? 'plot' : 'site'}. Blue: streams and rivers. Grey: main roads. Green line: reserve. Orange dashes: eco-sensitive zone. Dotted circle: ${rlabel()}. Background: land cover.</figcaption></figure>
     <div><h2>What matters most</h2>${top.slice(0, 3).map((t, i) => `<div class="matter"><span class="m-ico">${icon(iconFor(t))}</span><p>${t}</p></div>`).join('') || '<p>Our map layers show no specific feature here. Survey the site.</p>'}<h2>Distance from the ${plot ? 'plot edge' : 'site'}</h2>${distances(c)}</div></div><h2>Green corridors · draft</h2>${linkRows(c)}${linkWords(c)}`);
-  const rainPic = () => F('Average rain by month, in mm, at Santacruz weather station, 1991 to 2020. Red: this month.', rainFig()), rainWords = `<h3>Rain and flooding</h3><p>${rainYear.toLocaleString('en-IN')} mm falls in an average year, ${rainWet}% of it from June to September. ${catchText()}</p><ul class="r-list">${rainAdvice(c)}</ul>`;
+  const rainPic = () => F(`Average rain by month, in mm, at ${station.n} weather station, 1991 to 2020. Red: this month.`, rainFig()), rainWords = `${plot ? '' : '<h3>Rain and flooding</h3>'}<p>${rainYear.toLocaleString('en-IN')} mm falls in an average year, ${rainWet}% of it from June to September. ${catchText()}</p><ul class="r-list">${rainAdvice(c)}</ul>`;
   P.push(`<h2>1 · Land and water</h2><div class="r-two r-even">${plot ? F('Land cover inside the plot.', donut(plot.lc, 'Land cover in the plot')) : F('Share of land by slope.', columns(c.a.sl.map(v => Math.round(v * 100)), ['Flat', 'Gentle', 'Moderate', 'Steep', 'V. steep'], {colour: i => SL[i][2], fmt: v => v + '%', min: 10, label: 'Slope shares'}))}${F(`Land cover within ${rlabel()}.`, donut(c.a.lc, 'Land cover in the circle'))}</div>
     ${F(`Slices through the land across the study circle, west to east and south to north. The red band is the ${plot ? 'plot' : 'site'}. Heights are stretched to be readable, and include trees and buildings.`, section('we') + section('sn'), 'wide')}
     <div class="r-two r-even">${plot ? F(`Share of land by slope within ${rlabel()}. Flat is under 3°, gentle 3 to 8°, moderate 8 to 15°, steep 15 to 30°.`, columns(c.a.sl.map(v => Math.round(v * 100)), ['Flat', 'Gentle', 'Moderate', 'Steep', 'V. steep'], {colour: i => SL[i][2], fmt: v => v + '%', min: 10, label: 'Slope shares'})) : ''}<div><h3>Site conditions</h3>${row('Height', plot ? `${plot.lo} to ${plot.hi} m` : c.h + ' m')}${row('Average slope', c.lc === 80 ? 'Water' : `About ${c.s}°${c.lc === 50 ? ' (unreliable)' : ''}`)}${row('Watershed', c.ws ? esc(c.ws.name) : 'Not mapped')}${row('Named river', c.river.p ? esc(c.river.p.name) : 'None mapped')}${row('Forest reserve', c.res.p ? esc(c.res.p.name) : 'None mapped')}${row('Soil, rough estimate', c.soil && c.lc !== 80 ? `${cap(c.soil.t)}<br>clay ${c.soil.clay}, pH ${c.soil.ph}` : 'None')}${row('Above nearest stream', handText(c))}${row('Aquifer', 'No data yet')}</div>${plot ? '' : `<div>${rainPic()}${rainWords}</div>`}${plot ? '' : '<div></div>'}</div>
-    ${plot ? `<div class="r-two r-even">${rainPic()}<div>${rainWords}</div></div>` : ''}
     ${top.length > 3 ? `<h3>Also protect</h3><ul class="r-list">${top.slice(3).map(t => `<li>${t}</li>`).join('')}</ul>` : ''}`);
+  if (planPage()) P.push(planPage()); if (rulePage()) P.push(rulePage());
+  if (plot) P.push(`<h2>Rain and runoff</h2><div class="r-two r-even">${rainPic()}<div>${rainWords}</div></div>${plot.water ? `<h3>Where the rain goes · estimate</h3><div class="r-two r-even"><div>${waterTable(plot.water)}</div><div>${plot.water.roof >= 10 ? `<p>The roofs on the map could collect ${roofWords(plot.water.roof)}</p>` : '<p>No roof is mapped in this plot.</p>'}<p class="cap">${WATERNOTE}</p></div></div>` : ''}`);
   P.push(`<h2>2 · Life recorded within ${rlabel()}</h2><div class="r-two r-even">${F(`Origin of the ${found.Plants.length} recorded plants, from Kew and GRIIS. Native means native to India, not confirmed for Mumbai.`, found.Plants.length ? originBar(found.Plants) : '<p>No plants recorded.</p>')}<div><h3>Sensitive species in the wider area</h3><p>${R.sens.map(s => `${esc(nice(s))} (${esc(s.t.toLowerCase())})`).join(', ')}. Their locations are withheld. Ask an ecologist to check the site.</p></div></div>
     <div class="r-two r-even">${F('Recorded plants in flower, by month. Red: this month.', columns(MON.map((_, i) => R.flower(i + 1).length), months, {on: month - 1, label: 'Plants in flower by month'}))}${birds.state === 'ok' ? F('Seasonal birds present, by month. Red: this month. Shows sightings, not breeding.', columns(MON.map((_, i) => R.seasonal(i + 1).length), months, {on: month - 1, label: 'Seasonal birds by month'})) : '<p>Bird records could not be loaded.</p>'}</div>
     ${sets.map(([t, l]) => l.length ? `<h3>${t}</h3><div class="shots">${l.map(x => shot(x.s)).join('')}</div>` : '').join('')}<p class="cap">${R.native.length ? 'Native plants are on the next pages. ' : ''}Often recorded species with a free photo. Photos show the species in general, not this site. Source: Wikimedia Commons.</p>`);
@@ -1360,7 +1437,7 @@ function fullReport(R) {
   for (let i = 0; i < maps.length; i += 4) P.push(`<h2>6 · Map sheets${maps.length > 4 ? ` (${i / 4 + 1} of ${Math.ceil(maps.length / 4)})` : ''}</h2><div class="maps">${maps.slice(i, i + 4).map(l => { const key = l.key(); return F(`${esc(l.n)}. ${l.vec && !JSON.parse(geojson(l)).features.length ? (l.id === 'links' ? '<b>No links needed or found here.</b> ' : '<b>Nothing mapped here.</b> ') : ''}Source: ${esc(l.src)}.`, `<img src="${sheet(l, 1000).toDataURL('image/png')}" alt="${esc(l.n)} map"><div class="key">${key.map(k => `<span><span class="sw" style="background:${k[0]}"></span>${esc(k[1])}</span>`).join('')}</div>`); }).join('')}</div>`);
   P.push(`<h2>${maps.length ? 7 : 6} · Methods and limits</h2><div class="r-two r-even"><div><h3>How this was made</h3><p>Heights and slope are read from map squares about 30 m wide, and land cover from squares about 10 m wide. Height, slope and aspect maps are drawn smooth between the squares, which adds no real detail. Slope, streams and watersheds are calculated from the height map. Distances are straight lines from the ${plot ? 'plot edge' : 'site'}.</p><p>Species are those recorded within ${rlabel()}. Plant, insect and other animal records are accurate to 250 m or better. Bird counts come live from GBIF and include less precise records.</p><p>A month counts as in season when it reaches a quarter of the species' busiest month, corrected for how much people recorded.</p><p>Expected birds come from ${D.expected.places.length} surveyed places within 10 km, weighted by how similar their land is to this site. In a test on places it had not seen, birds called likely were recorded there about 9 times in 10. Expected plants follow habitat rules and could not be tested.</p><p>Green corridors join tree and mangrove patches of 5 hectares or more, along the ground forest birds crossed most readily in Shimazaki et al. 2016. Links longer than 1 km are left out.</p></div>
     <div><h3>What it cannot tell you</h3><ul class="r-list"><li>No record does not mean a species is absent. Busy trails are recorded far more than private land.</li><li>No result has been checked on site, or by an ecologist or botanist.</li><li>The ranking of what matters most is a draft judgement.</li>${c.soil && c.lc !== 80 ? `<li>Soil is a rough estimate. ${SOILNOTE(c.lc)}</li>` : ''}<li>Green corridors are draft links. City places near large forest had more forest birds, but the exact routes are not proven.</li><li>Flood risk is not known. Height above a stream did not predict known flooding spots in our test. Ask the municipal corporation for flood history and the official flood line.</li><li>Rain is from the Santacruz station, ${stationText()}. Rain differs across the city.</li><li>Groundwater and breeding months are missing.</li><li>Reserve and eco-sensitive boundaries are not official. Confirm them with the authorities.</li></ul></div></div>
-    <h3>Data sources</h3><table><tr><th>Data</th><th>Source</th><th>Terms</th></tr>${[['Species records', 'GBIF.org, with iNaturalist, eBird and others', 'Mostly non-commercial'], ['Height', 'Copernicus DEM GLO-30', 'Free with credit'], ['Land cover', 'ESA WorldCover 2021', 'CC BY 4.0'], ['Soil estimate', 'OpenLandMap-soildb, 0 to 30 cm, 2020 to 2022', 'CC BY 4.0'], ['Rain', 'India Meteorological Department, Santacruz, 1991 to 2020, as listed on Wikipedia', 'Check IMD terms'], ...(chosen.has('sat') ? [...(HAS_SAT ? [['Satellite picture', 'Esri World Imagery. © Esri and its licensors', 'Esri terms, with credit']] : [])] : []), ['Roads, water, reserves', '© OpenStreetMap contributors', 'ODbL'], ['Native status', 'Kew WCVP and GRIIS India', 'CC BY'], ['Threat status', 'IUCN Red List through GBIF', 'Check IUCN terms'], ['Butterfly food plants', 'HOSTS, Natural History Museum', 'CC0'], ['Birds feeding on plants', 'GloBI, including Fricke and Svenning 2020; Tadoba palash survey 2025; Guchhait et al. 2023', 'Check each study'], ['Bee plants', 'GloBI; Waykar et al. 2014 and Waykar and Baviskar 2015, Maharashtra', 'Check each study'], ['Plant details', 'Useful Tropical Plants', 'CC BY-NC-SA 3.0'], ['Photos', 'Wikimedia Commons', 'Shown under each photo']].map(r => `<tr>${r.map(t => `<td>${t}</td>`).join('')}</tr>`).join('')}</table>`);
+    <h3>Data sources</h3><table><tr><th>Data</th><th>Source</th><th>Terms</th></tr>${[['Species records', 'GBIF.org, with iNaturalist, eBird and others', 'Mostly non-commercial'], ['Height', 'Copernicus DEM GLO-30', 'Free with credit'], ['Land cover', 'ESA WorldCover 2021', 'CC BY 4.0'], ['Soil estimate', 'OpenLandMap-soildb, 0 to 30 cm, 2020 to 2022', 'CC BY 4.0'], ['Rain', `India Meteorological Department, ${station.n}, 1991 to 2020, as listed on Wikipedia`, 'Check IMD terms'], ['Runoff shares', 'Rainwater Harvesting Trainers\' Manual, Karnataka (KUIDFC); Raghunath, 1995', 'Cited'], ...(chosen.has('sat') ? [...(HAS_SAT ? [['Satellite picture', 'Esri World Imagery. © Esri and its licensors', 'Esri terms, with credit']] : [])] : []), ['Roads, water, reserves', '© OpenStreetMap contributors', 'ODbL'], ...(plot && !DP.off ? [['Planning details and FSI', 'BMC DP 2034 map service, read live; DCPR 2034, Table 12', 'Ask BMC for reuse']] : []), ['Native status', 'Kew WCVP and GRIIS India', 'CC BY'], ['Threat status', 'IUCN Red List through GBIF', 'Check IUCN terms'], ['Butterfly food plants', 'HOSTS, Natural History Museum', 'CC0'], ['Birds feeding on plants', 'GloBI, including Fricke and Svenning 2020; Tadoba palash survey 2025; Guchhait et al. 2023', 'Check each study'], ['Bee plants', 'GloBI; Waykar et al. 2014 and Waykar and Baviskar 2015, Maharashtra', 'Check each study'], ['Plant details', 'Useful Tropical Plants', 'CC BY-NC-SA 3.0'], ['Photos', 'Wikimedia Commons', 'Shown under each photo']].map(r => `<tr>${r.map(t => `<td>${t}</td>`).join('')}</tr>`).join('')}</table>`);
   return P.map((b, i) => `<article class="r-page full"><header class="r-head"><div><b class="r-logo">BIO·X</b><span>Ecological site report</span></div><div class="r-right">${i ? esc(title) : R.date + (R.by ? '<br>Prepared by ' + esc(R.by) : '')}</div></header>${b}<footer class="r-foot r-pg"><span>First look only, not a survey. Not reviewed by an expert.</span><span>${i + 1} / ${P.length}</span></footer></article>`).join('');
 }
 function summaryReport(R) {
@@ -1400,7 +1477,7 @@ async function openReport() {
   wait('Waiting for bird records, up to a minute.');
   while (birds.state === 'load' && !stale()) await new Promise(f => setTimeout(f, 300));
   if (stale()) return;
-  wait('Getting species photos and the satellite picture.'); await Promise.all([loadSatellite(), loadRoads().catch(() => {})]); if (stale()) return; sheetCache = new Map();
+  wait('Getting species photos and the satellite picture.'); await Promise.all([loadSatellite(), loadRoads().catch(() => {}), plotWater().catch(() => {}), plot && !DP.off ? dpGet().catch(() => {}) : null]); if (stale()) return; sheetCache = new Map();
   const R = reportData(); drawReport();
   await getPhotos([...birds.list.slice(0, 40), ...R.native, ...found.Insects.slice(0, 20), ...found.Animals.slice(0, 15), ...R.used, ...R.exp.bird.slice(0, 12), ...R.exp.plants.slice(0, 12)].map(x => x.s));
   if (stale()) return;
@@ -1517,7 +1594,7 @@ document.querySelectorAll('.view-toggle .view-btn').forEach(b => b.onclick = asy
   if (to3d && !site) { $('#view-toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#view-toast').classList.remove('show'), 3200); return; }
   document.querySelectorAll('.view-toggle .view-btn').forEach(q => { q.classList.toggle('active', q === b); q.setAttribute('aria-pressed', q === b); });
   $('.map-wrap').classList.toggle('in-3d', to3d);
-  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=4.3.1'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
+  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=4.6.2'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
   else { view3d?.hide(); $('#view3d').hidden = true; map.invalidateSize(); }
 });
 document.querySelectorAll('[data-nav]').forEach(a => a.onclick = e => {

@@ -317,3 +317,14 @@ ul { padding-left: 0; list-style: none; }
 #v3-right #v3-wind[open] { width: 262px; } #v3-windbody.off { display: none; } #v3-wind p { margin: 6px 0; } #v3-windkey span { display: block; font-size: 12px; } #v3-windkey i { display: inline-block; width: 11px; height: 11px; margin-right: 6px; vertical-align: -1px; }
 #v3-windfrom { display: flex; gap: 9px; align-items: center; margin: 8px 0; } #v3-windfrom i { font-style: normal; font-size: 22px; line-height: 1; color: #1f5f9e; flex: none; }
 [data-wind="off"] #v3-wind { display: none; }
+
+table.water { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: .92em; } table.water th { text-align: left; font-weight: 600; } table.water th, table.water td { padding: 5px 8px 5px 0; border-bottom: 1px solid var(--paper-dim); vertical-align: top; } table.water td:nth-child(2) { white-space: nowrap; }
+table.water i { display: inline-block; width: 10px; height: 10px; margin-right: 7px; border-radius: 2px; } .r-page table.water { font-size: 6.8pt; margin: 1mm 0; } .r-page table.water th, .r-page table.water td { padding: .7mm 1mm .7mm 0; } .r-page table.water i { width: 2mm; height: 2mm; margin-right: 1.2mm; }
+.roof-in { display: flex; align-items: center; gap: 8px; } .roof-in input { width: 100px; padding: 6px 8px; border: 1.3px solid var(--line); border-radius: 8px; background: var(--paper); font: inherit; }
+
+/* turning and imported models */
+.v3-turn input[type=range] { flex: 1; min-width: 0; } #v3-design .v3-turn input[type=number] { width: 54px; } .v3-file { flex: 1; } #v3-design select { padding: 3px 4px; border: 1.3px solid var(--line); border-radius: 6px; background: var(--paper); font: inherit; }
+/* planning */
+table.fsi th, table.fsi td { text-align: right; } table.fsi th:first-child, table.fsi td:first-child { text-align: left; } table.fsi tr.on td { background: #e0ecd9; font-weight: 600; } .roof-in select { padding: 6px 8px; border: 1.3px solid var(--line); border-radius: 8px; background: var(--paper); font: inherit; } .dp-links { display: flex; flex-wrap: wrap; gap: 6px 16px; } .dp-links a, .linky { color: var(--green); text-decoration: underline; }
+.dp-say { background: var(--paper); border: 1.3px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12px; } .dp-say[hidden] { display: none; } .leaflet-top .dp-say { margin-top: 62px; }
+.dp-map { position: relative; margin-top: 3mm; border: 1px solid #b9b5a7; background: #fff; aspect-ratio: 2; } .dp-map img, .dp-map svg { position: absolute; inset: 0; width: 100%; height: 100%; }

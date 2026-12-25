@@ -2,6 +2,7 @@
    (D, site, plot, radius, surface, painter…). Units are metres: x east, y up, z south. */
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
+import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=4.6.2';
 
 const box = $('#view3d'), stage = $('#v3-stage'), note = $('#v3-note');
 // the satellite picture already shows real trees and roads, so the drawn ones start switched off there
@@ -11,7 +12,6 @@ const NAMES = {buildings: 'Buildings', trees: 'Trees', water: 'Water and streams
 const KNOWN = new THREE.Color('#e9b98a'), GUESS = new THREE.Color('#e4e1d8');
 // quiet ground colours, so that trees, buildings and water stand out
 const GROUND = {10: '#b7cda9', 20: '#d8d3a6', 30: '#dadfae', 40: '#dccfb4', 50: '#d9d4c7', 60: '#d6cfc0', 80: '#a9cbe2', 90: '#b4d3cb', 95: '#a5cdb9'};
-const loaded3d = {}; // buildings, read only for the half of the city in view
 let renderer, scene, camera, controls, sun, buildings, built = '', raf = 0, model = {}, open = false, G;
 
 const seeded = s => () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
@@ -126,10 +126,10 @@ function rooftops() {
   if (model.roof) return model.roof;
   const half = Math.min(G.R * .96, 350), reach = Math.min(G.R, half + 250), s = 3, n = Math.ceil(2 * reach / s), h = new Float32Array(n * n), built = new Uint8Array(n * n); let top = 0;
   for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) h[r * n + c] = G.at((c + .5) * s - reach, (r + .5) * s - reach);
-  for (const [pts, y, mine] of model.foot) {
+  for (const [pts, y, mine, over] of model.foot) {
     const zs = pts.map(p => p.y), r0 = Math.max(0, Math.ceil((Math.min(...zs) + reach) / s - .5)), r1 = Math.min(n - 1, Math.floor((Math.max(...zs) + reach) / s - .5));
     for (let r = r0; r <= r1; r++) { const z = (r + .5) * s - reach, xs = []; for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) if ((pts[i].y > z) !== (pts[j].y > z)) xs.push(pts[i].x + (z - pts[i].y) / (pts[j].y - pts[i].y) * (pts[j].x - pts[i].x)); xs.sort((a, b) => a - b);
-      for (let i = 0; i + 1 < xs.length; i += 2) for (let c = Math.max(0, Math.ceil((xs[i] + reach) / s - .5)); c <= Math.min(n - 1, Math.floor((xs[i + 1] + reach) / s - .5)); c++) { h[r * n + c] = Math.max(h[r * n + c], y); built[r * n + c] = mine ? 2 : built[r * n + c] || 1; } }
+      for (let i = 0; i + 1 < xs.length; i += 2) for (let c = Math.max(0, Math.ceil((xs[i] + reach) / s - .5)); c <= Math.min(n - 1, Math.floor((xs[i + 1] + reach) / s - .5)); c++) { const up = over ? over((c + .5) * s - reach, z) : y; if (up === null) continue; h[r * n + c] = Math.max(h[r * n + c], up); built[r * n + c] = mine ? 2 : built[r * n + c] || 1; } }
   }
   for (const v of h) top = Math.max(top, v);
   return model.roof = {half, reach, s, n, h, built, top};
@@ -259,32 +259,35 @@ const sizeOf = l => Math.abs(THREE.ShapeUtils.area(l)), sides = l => l.map((p, i
 const crosses = ([a, b], [c, d]) => { const t = (p, q, r) => (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x); return t(a, b, c) * t(a, b, d) < -1e-9 && t(c, d, a) * t(c, d, b) < -1e-9; };
 function loadDesign() {
   const key = plot ? plot.pts.map(q => q.map(v => (+v).toFixed(6))).join() : ''; if (key === DESIGN.key) return; let d = null; try { d = JSON.parse(localStorage.getItem('biox-design') || '{}')[key]; } catch (e) { /* storage is off */ }
-  sketch = null; Object.assign(DESIGN, {key, list: Array.isArray(d?.list) ? d.list : [], fh: +d?.fh || 3.2, clear: !!d?.clear});
+  sketch = null; Object.assign(DESIGN, {key, list: Array.isArray(d?.list) ? d.list : [], fh: +d?.fh || 3.2, clear: !!d?.clear}); wakeModels();
 }
 function keepDesign() { try { const all = JSON.parse(localStorage.getItem('biox-design') || '{}'); delete all[DESIGN.key]; if (DESIGN.list.length || DESIGN.clear) all[DESIGN.key] = {list: DESIGN.list, fh: DESIGN.fh, clear: DESIGN.clear}; const k = Object.keys(all); if (k.length > 20) delete all[k[0]]; localStorage.setItem('biox-design', JSON.stringify(all)); } catch (e) { /* storage is off */ } }
 const noBuilding = () => !plot ? 'Draw your plot boundary first. The building goes inside it.' : renderExpected.c.res.d === 0 ? 'This plot is in or touches a protected area. The app does not place buildings here.' : renderExpected.c.lc === 80 ? 'This plot is mostly on water.' : '';
 const inPlot = p => { const lat = site.lat - p.y / KY, lon = site.lon + p.x / kx(site.lat); return inRing(lat, lon, plot.ring) || segDist(lat, lon, plot.ring) < .3; };
+const outside = l => sides(l).some(([a, b]) => { const n = Math.ceil(a.distanceTo(b)); for (let i = 0; i <= n; i++) if (!inPlot(a.clone().lerp(b, i / n))) return true; return false; });
 function wrongShape(l, skip = -1) {
   if (l.length < 3 || sizeOf(l) < 9) return 'That is too small. A building needs at least 9 sq m.';
   const s = sides(l); if (s.some((a, i) => s.some((b, j) => j > i && crosses(a, b)))) return 'The walls cross each other.';
-  if (s.some(([a, b]) => { const n = Math.ceil(a.distanceTo(b)); for (let i = 0; i <= n; i++) if (!inPlot(a.clone().lerp(b, i / n))) return true; return false; })) return 'The building must stay inside your plot.';
+  if (DESIGN.list[skip]?.m) return ''; // an imported model may cross the line: the panel warns instead
+  if (outside(l)) return 'The building must stay inside your plot.';
   if (DESIGN.list.some((b, i) => { if (i === skip) return false; const q = flat(b); return sides(q).some(a => s.some(c => crosses(a, c))) || inPoly(l[0].x, l[0].y, q) || inPoly(q[0].x, q[0].y, l); })) return 'It overlaps your other building.';
   return '';
 }
 const standsAt = l => { let b = Infinity; for (const p of l) b = Math.min(b, G.at(p.x, p.y)); return b; };
 function placeDesign() { // hand the proposed buildings to the sun and planting sums
-  model.mine = DESIGN.list.map(flat); model.foot = [...model.foot0, ...model.mine.map((l, i) => [l, standsAt(l) + DESIGN.list[i].n * DESIGN.fh, true])]; model.roof = model.year = model.hours = null;
+  model.mine = DESIGN.list.map(flat); model.foot = [...model.foot0, ...model.mine.map((l, i) => { const b = DESIGN.list[i], s = MODS[b.m]?.s; if (!s) return [l, standsAt(l) + highOf(b), true]; const base = standsAt(l), m = middle(l), a = turned(b), co = Math.cos(a), si = Math.sin(a); return [l, base + s.high, true, (x, z) => { const u = x - m.x, v = z - m.y, y = s.over(u * co + v * si, v * co - u * si); return y > 1 ? base + y : null; }]; })]; model.over = model.foot.slice(model.foot0.length).map(f => f[3]); model.roof = model.year = model.hours = null;
 }
 const drop = o => { if (!o) return; o.traverse(q => { q.geometry?.dispose(); q.material?.dispose(); q.isInstancedMesh && q.dispose(); }); model.group.remove(o); };
 function drawDesign() {
   drop(model.designMesh); model.designMesh = null; if (!DESIGN.list.length) return; const g = new THREE.Group();
   model.mine.forEach((l, i) => {
-    const pts = THREE.ShapeUtils.area(l) < 0 ? [...l].reverse() : l, base = standsAt(l), top = base + DESIGN.list[i].n * DESIGN.fh, pos = [], ix = [], line = [];
-    for (const [p, q] of sides(pts)) { const v = pos.length / 3; pos.push(p.x, base - 2, p.y, q.x, base - 2, q.y, q.x, top, q.y, p.x, top, p.y); ix.push(v, v + 2, v + 1, v, v + 3, v + 2); for (let f = 0; f <= DESIGN.list[i].n; f++) { const y = base + f * DESIGN.fh; line.push(p.x, y, p.y, q.x, y, q.y); } line.push(p.x, base, p.y, p.x, top, p.y); }
+    const b = DESIGN.list[i], one = new THREE.Group(); one.userData.i = i; g.add(one); if (MODS[b.m]?.s) return drawModel(one, l, b);
+    const pts = THREE.ShapeUtils.area(l) < 0 ? [...l].reverse() : l, base = standsAt(l), top = base + highOf(b), pos = [], ix = [], line = [];
+    for (const [p, q] of sides(pts)) { const v = pos.length / 3; pos.push(p.x, base - 2, p.y, q.x, base - 2, q.y, q.x, top, q.y, p.x, top, p.y); ix.push(v, v + 2, v + 1, v, v + 3, v + 2); for (let f = 0; f <= b.n; f++) { const y = base + f * highOf(b) / b.n; line.push(p.x, y, p.y, q.x, y, q.y); } line.push(p.x, base, p.y, p.x, top, p.y); }
     const v = pos.length / 3; pts.forEach(p => pos.push(p.x, top, p.y)); THREE.ShapeUtils.triangulateShape(pts, []).forEach(f => ix.push(v + f[0], v + f[2], v + f[1]));
     const e = new THREE.BufferGeometry(); e.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); e.setIndex(ix); const flatG = e.toNonIndexed(); flatG.computeVertexNormals(); e.dispose();
     const m = new THREE.Mesh(flatG, new THREE.MeshLambertMaterial({color: '#8fb3dc', side: THREE.DoubleSide})); m.castShadow = m.receiveShadow = true;
-    const w = new THREE.BufferGeometry(); w.setAttribute('position', new THREE.Float32BufferAttribute(line, 3)); g.add(m, new THREE.LineSegments(w, new THREE.LineBasicMaterial({color: '#274b75'})));
+    const w = new THREE.BufferGeometry(); w.setAttribute('position', new THREE.Float32BufferAttribute(line, 3)); one.add(m, new THREE.LineSegments(w, new THREE.LineBasicMaterial({color: '#274b75'})));
   });
   model.group.add(model.designMesh = g);
 }
@@ -295,11 +298,11 @@ function designChanged(clearToo) {
 }
 // what the proposal does to the site
 function designSums() {
-  const l = model.mine, foot = l.reduce((s, q) => s + sizeOf(q), 0), built = l.reduce((s, q, i) => s + sizeOf(q) * DESIGN.list[i].n, 0), o = {foot, built, trees: 0, mang: 0, old: 0, stream: Infinity};
+  const l = model.mine, foot = l.reduce((s, _, i) => s + coversOf(i), 0), built = l.reduce((s, _, i) => s + coversOf(i) * DESIGN.list[i].n, 0), o = {foot, built, trees: 0, mang: 0, old: 0, stream: Infinity};
   l.forEach((q, i) => {
     const xs = q.map(p => p.x), zs = q.map(p => p.y); let n = 0, t = 0, m = 0, e = 0;
-    for (let x = Math.min(...xs) + .5; x < Math.max(...xs); x++) for (let z = Math.min(...zs) + .5; z < Math.max(...zs); z++) if (inPoly(x, z, q)) { n++; const v = coverAt(site.lat - z / KY, site.lon + x / kx(site.lat)); t += v === 10; m += v === 95; e += model.near.some(f => inPoly(x, z, f)); }
-    const a = sizeOf(q) / (n || 1); o.trees += t * a; o.mang += m * a; o.old += e * a;
+    for (let x = Math.min(...xs) + .5; x < Math.max(...xs); x++) for (let z = Math.min(...zs) + .5; z < Math.max(...zs); z++) if (inPoly(x, z, q) && (!model.over[i] || model.over[i](x, z) !== null)) { n++; const v = coverAt(site.lat - z / KY, site.lon + x / kx(site.lat)); t += v === 10; m += v === 95; e += model.near.some(f => inPoly(x, z, f)); }
+    const a = coversOf(i) / (n || 1); o.trees += t * a; o.mang += m * a; o.old += e * a;
     for (const [lat, lon] of DESIGN.list[i].p) for (const f of D.streams.features) o.stream = Math.min(o.stream, dist(lat, lon, f.geometry));
   });
   // December sun on the ground that stays open, with and without the proposal
@@ -322,17 +325,56 @@ function designPanel(say = '') {
       + (o.old >= 5 ? '<p class="v3-warn">It overlaps a building on the map. Tick the box below to clear the old buildings from the view.</p>' : '') + (c.esz.d === 0 ? '<p class="v3-warn">Our map places this plot in an eco-sensitive zone. Ask the authorities before you design.</p>' : '');
   }
   el.innerHTML = `${say ? `<p class="v3-warn" role="alert">${say}</p>` : ''}
-    ${L.map((b, i) => `<div class="v3-bld"><b>Building ${L.length > 1 ? i + 1 : ''}</b> · ${sq(sizeOf(model.mine[i]))}, ${(b.n * DESIGN.fh).toFixed(1).replace('.0', '')} m high
+    ${L.map((b, i) => `<div class="v3-bld"><b>${b.m ? esc(b.name) : `Building ${L.length > 1 ? i + 1 : ''}`}</b> · ${sq(coversOf(i))}, ${highOf(b).toFixed(1).replace('.0', '')} m high
       <div class="v3-line"><button data-do="less" data-i="${i}" aria-label="One floor less">−</button><label class="v3-floors"><input type="number" min="1" max="60" value="${b.n}" data-floors="${i}" aria-label="Floors"> floors</label><button data-do="more" data-i="${i}" aria-label="One floor more">+</button></div>
-      <div class="v3-line"><button data-do="move" data-i="${i}">Move</button><button data-do="turn" data-i="${i}">Turn 15°</button><button data-do="gone" data-i="${i}">Remove</button></div></div>`).join('')}
+      <div class="v3-line"><button data-do="move" data-i="${i}">Move</button><button data-do="gone" data-i="${i}">Remove</button></div>
+      <div class="v3-line v3-turn"><span>Turn</span><input type="range" min="0" max="359" step="1" value="${Math.round(b.a || 0) % 360}" data-turn="${i}" aria-label="Turn clockwise, in degrees"><input type="number" min="-360" max="360" step="any" value="${+(b.a || 0).toFixed(1)}" data-deg="${i}" aria-label="Degrees clockwise">°</div>${b.m ? modelRow(b, i) : ''}</div>`).join('')}
     <div class="v3-line"><button data-do="draw" class="v3-main">${L.length ? 'Draw another building' : 'Draw the footprint'}</button></div>
     <div class="v3-line v3-quick">or a block <input type="number" id="v3-w" min="3" max="200" value="12" aria-label="Width in metres"> × <input type="number" id="v3-d" min="3" max="200" value="18" aria-label="Depth in metres"> m <button data-do="block">Place</button></div>
+    <div class="v3-line"><button data-do="file" class="v3-file">Add a SketchUp model</button><input type="file" id="v3-file" accept=".glb,.gltf,.dae,.obj,.stl,.skp" hidden></div>
+    <p class="soft">In SketchUp: File, Export, 3D Model, as GLB, DAE, OBJ or STL. The file stays on this computer.</p>
     ${sums}
     <label><input type="checkbox" data-clear${DESIGN.clear ? ' checked' : ''}> Clear existing buildings from the plot</label>
     <label>Height of one floor <input type="number" id="v3-fh" min="2.4" max="8" step="0.1" value="${DESIGN.fh}"> m</label>
     <p class="soft">For early ideas only. It does not check building rules, setbacks, parking or paths. Kept on this computer only.</p>`;
 }
-function tryShape(i, l) { const w = wrongShape(l, i); if (w) return designPanel(w); DESIGN.list[i].p = geo(l); designChanged(); }
+function tryShape(i, l) { const w = wrongShape(l, i); if (w) { drawDesign(); draw(); return designPanel(w); } DESIGN.list[i].p = geo(l); designChanged(); return true; }
+/* turning: degrees clockwise from the way it was drawn or imported */
+const turned = b => (b.a || 0) * Math.PI / 180, spun = (l, a) => { const m = middle(l); return l.map(p => p.clone().rotateAround(m, a)); };
+function turnShow(i, deg) { // while the slider moves, only the picture turns
+  const g = model.designMesh?.children[i], l = model.mine[i]; if (!g) return; const a = (deg - (DESIGN.list[i].a || 0)) * Math.PI / 180, m = middle(l), c = Math.cos(a), s = Math.sin(a); g.rotation.y = -a; g.position.set(m.x - m.x * c + m.y * s, 0, m.y - m.x * s - m.y * c); renderer.shadowMap.needsUpdate = true; draw();
+}
+function turnTo(i, deg, from) { const b = DESIGN.list[i], was = b.a || 0; deg = ((Number.isFinite(deg) ? deg : was) % 360 + 360) % 360; if (deg === was) return designPanel(); b.a = deg; if (!tryShape(i, spun(model.mine[i], (deg - was) * Math.PI / 180))) { b.a = was; designPanel(`At ${+deg.toFixed(1)}° it does not fit: ${wrongShape(spun(model.mine[i], (deg - was) * Math.PI / 180), i).toLowerCase()}`); } $(`#v3-design [data-${from}="${i}"]`)?.focus({preventScroll: true}); }
+/* models from SketchUp and other programs */
+const MODS = {}, highOf = b => b.m ? b.h : b.n * DESIGN.fh, coversOf = i => MODS[DESIGN.list[i].m]?.s?.area ?? sizeOf(model.mine[i]);
+const UNITNAMES = {m: 'metres', cm: 'centimetres', mm: 'millimetres', ft: 'feet', in: 'inches'};
+function modelRow(b, i) {
+  const s = MODS[b.m]?.s, wide = k => { const l = s.hull.map(q => q[k]); return (Math.max(...l) - Math.min(...l)).toFixed(1); }; if (!s) return MODS[b.m]?.lost ? '<p class="v3-warn">The model file is no longer kept in this browser, so a plain block stands in. Remove it and add the file again.</p>' : '<p class="soft">Opening the model…</p>';
+  return `<p class="soft">The building is ${wide(0)} m × ${wide(1)} m. If the size looks wrong, change the unit.</p><div class="v3-line"><label>Unit <select data-unit="${i}">${Object.keys(UNITS).map(u => `<option value="${u}"${u === b.u ? ' selected' : ''}>${UNITNAMES[u]}</option>`).join('')}</select></label><button data-do="tip" data-i="${i}">Tip up or down</button></div>${outside(model.mine[i]) ? '<p class="v3-warn">Part of the model is outside your plot. Move or turn it.</p>' : ''}<p class="soft">For an imported model the floors only set the floor area. Sun and wind use the model’s own shape, filled down to the ground.</p>`;
+}
+function drawModel(g, l, b) {
+  const M = MODS[b.m], m = middle(l); if (!M.geo) { M.geo = new THREE.BufferGeometry(); M.geo.setAttribute('position', new THREE.BufferAttribute(M.s.tri, 3)); M.geo.computeVertexNormals(); M.edge = M.s.tri.length < 9 * 60000 ? new THREE.EdgesGeometry(M.geo, 25) : null; }
+  const mesh = new THREE.Mesh(M.geo, new THREE.MeshLambertMaterial({color: '#a9c3e2', side: THREE.DoubleSide})); mesh.castShadow = mesh.receiveShadow = true; const h = new THREE.Group(); h.add(mesh); if (M.edge) h.add(new THREE.LineSegments(M.edge, new THREE.LineBasicMaterial({color: '#274b75'}))); h.rotation.y = -turned(b); h.position.set(m.x, standsAt(l), m.y); g.add(h);
+}
+const setSize = (b, u, up) => { const s = settle(MODS[b.m].raw, u, up); if (!s.hull) return s; Object.assign(b, {u, up, h: s.high}); const M = MODS[b.m]; M.s = s; M.geo?.dispose(); M.edge?.dispose(); M.geo = M.edge = null; return s; };
+const hullAt = (s, c, a) => s.hull.map(q => new THREE.Vector2(...q).rotateAround(new THREE.Vector2(), a).add(c));
+async function addModel(file) {
+  if (!file) return; designPanel('Reading the model…'); await new Promise(f => setTimeout(f, 30)); const key = DESIGN.key;
+  try {
+    const raw = await readModel(file); if (key !== DESIGN.key) return; const id = 'm' + Date.now().toString(36), b = {m: id, name: file.name.slice(0, 40), a: 0, n: 1}; MODS[id] = {raw};
+    // the file may not say its unit: take the first one that gives a sensible building
+    const w = Math.max(...settle(raw, 'm', raw.up).size), near = Object.keys(UNITS).find(u => Math.abs(UNITS[u] / raw.metre - 1) < .02), u = raw.metre && near ? near : w <= 250 && w >= 3 ? 'm' : ['in', 'cm', 'mm', 'ft'].find(k => w * UNITS[k] >= 6 && w * UNITS[k] <= 120) || 'm';
+    const s = setSize(b, u, raw.up); if (!s.hull) { delete MODS[id]; return designPanel(`This model measures ${s.size.map(v => v.toFixed(1)).join(' × ')} m, which is not a building. Check its unit in SketchUp and export again.`); }
+    const xs = plot.ring.map(q => X(q[0])), zs = plot.ring.map(q => Z(q[1])); let best = null; // the most open middle spot of the plot, at the angle that fits it best
+    for (let i = 1; i < 16; i++) for (let j = 1; j < 16; j++) { const c = new THREE.Vector2(Math.min(...xs) + (Math.max(...xs) - Math.min(...xs)) * i / 16, Math.min(...zs) + (Math.max(...zs) - Math.min(...zs)) * j / 16); if (!inPlot(c)) continue; const out = hullAt(s, c, 0).filter(p => !inPlot(p)).length, v = segDist(site.lat - c.y / KY, site.lon + c.x / kx(site.lat), plot.ring) - out * 1000; if (!best || v > best.v) best = {v, c}; }
+    b.n = Math.max(1, Math.min(60, Math.round(s.high / DESIGN.fh))); b.p = geo(hullAt(s, best?.c || middle(plot.ring.slice(1).map(q => new THREE.Vector2(X(q[0]), Z(q[1])))), 0)); DESIGN.list.push(b); let kept = true; await keepModel(id, raw).catch(() => { kept = false; }); if (key !== DESIGN.key) return;
+    designChanged(); toPlot(); if (!kept) designPanel('This browser could not keep the file, so the model will be gone when you close the page.');
+  } catch (e) { designPanel(esc(e.message)); }
+}
+function resize(i, u, up) { const b = DESIGN.list[i], c = middle(model.mine[i]), old = [b.u, b.up], s = setSize(b, u, up); if (!s.hull) { setSize(b, ...old); return designPanel(`In ${UNITNAMES[u]} it would be ${Math.max(...s.size).toFixed(1)} m across, which is not a building.`); } b.n = Math.max(1, Math.min(60, Math.round(s.high / DESIGN.fh))); b.p = geo(hullAt(s, c, turned(b))); designChanged(); }
+async function wakeModels() { // fetch kept models when the plot is opened again
+  const key = DESIGN.key; for (const b of DESIGN.list) if (b.m && !MODS[b.m]) { MODS[b.m] = {}; const raw = await getModel(b.m).catch(() => null); if (raw) { MODS[b.m].raw = raw; setSize(b, b.u, b.up); } else MODS[b.m].lost = true; if (key === DESIGN.key && model.group) { placeDesign(); drawDesign(); sunChanged(true); if (WIND.on) windChanged(); designPanel(); } }
+}
 const middle = l => l.reduce((s, p) => s.add(p), new THREE.Vector2()).divideScalar(l.length);
 function quickBlock(w, d) { // along the longest side of the plot, on the ground that is most open
   const r = plot.ring.map(q => new THREE.Vector2(X(q[0]), Z(q[1]))); let a = 0, long = 0; for (let i = 1; i < r.length; i++) { const v = r[i].clone().sub(r[i - 1]); if (v.length() > long) { long = v.length(); a = v.angle(); } }
@@ -378,10 +420,11 @@ function designControls(c) {
   $('#v3-design').onclick = e => {
     const b = e.target.closest('[data-do]'); if (!b) return; const i = +b.dataset.i, d = DESIGN.list[i], a = b.dataset.do;
     if (a === 'draw') return startSketch(); if (a === 'move') return startSketch(i); if (a === 'block') { const w = +$('#v3-w').value, q = +$('#v3-d').value; return w >= 3 && q >= 3 && w <= 200 && q <= 200 ? quickBlock(w, q) : designPanel('Give the width and depth in metres, from 3 to 200.'); }
-    if (a === 'turn') { const l = model.mine[i], m = middle(l); return tryShape(i, l.map(p => p.clone().rotateAround(m, Math.PI / 12))); }
-    if (a === 'gone') DESIGN.list.splice(i, 1); if (a === 'less') d.n = Math.max(1, d.n - 1); if (a === 'more') d.n = Math.min(60, d.n + 1); designChanged(); $(`#v3-design [data-do="${a}"][data-i="${i}"]`)?.focus({preventScroll: true});
+    if (a === 'file') return $('#v3-file').click(); if (a === 'tip') return resize(i, d.u, d.up === 'z' ? 'y' : 'z');
+    if (a === 'gone') { if (d.m) { dropModel(d.m).catch(() => {}); MODS[d.m]?.geo?.dispose(); MODS[d.m]?.edge?.dispose(); delete MODS[d.m]; } DESIGN.list.splice(i, 1); } if (a === 'less') d.n = Math.max(1, d.n - 1); if (a === 'more') d.n = Math.min(60, d.n + 1); designChanged(); $(`#v3-design [data-do="${a}"][data-i="${i}"]`)?.focus({preventScroll: true});
   };
-  $('#v3-design').onchange = e => { const t = e.target; if (t.dataset.floors != null) { DESIGN.list[+t.dataset.floors].n = Math.max(1, Math.min(60, Math.round(+t.value) || 1)); designChanged(); } if (t.id === 'v3-fh') { DESIGN.fh = Math.max(2.4, Math.min(8, +t.value || 3.2)); designChanged(); } if (t.dataset.clear != null) { DESIGN.clear = t.checked; designChanged(true); } };
+  $('#v3-design').oninput = e => { const t = e.target; if (t.dataset.turn != null) { turnShow(+t.dataset.turn, +t.value); $(`#v3-design [data-deg="${t.dataset.turn}"]`).value = t.value; } };
+  $('#v3-design').onchange = e => { const t = e.target; if (t.id === 'v3-file') { addModel(t.files[0]); return; } if (t.dataset.turn != null) return turnTo(+t.dataset.turn, +t.value, 'turn'); if (t.dataset.deg != null) return turnTo(+t.dataset.deg, parseFloat(t.value), 'deg'); if (t.dataset.unit != null) return resize(+t.dataset.unit, t.value, DESIGN.list[+t.dataset.unit].up); if (t.dataset.floors != null) { DESIGN.list[+t.dataset.floors].n = Math.max(1, Math.min(60, Math.round(+t.value) || 1)); designChanged(); } if (t.id === 'v3-fh') { DESIGN.fh = Math.max(2.4, Math.min(8, +t.value || 3.2)); designChanged(); } if (t.dataset.clear != null) { DESIGN.clear = t.checked; designChanged(true); } };
   $('#v3-build').addEventListener('toggle', e => { if (e.target.open && model.group) { designPanel(); if (plot && !sketch) toPlot(); } });
 }
 let playing = 0;
@@ -541,7 +584,7 @@ async function build() {
   const key = wanted(); if (key === built || !site) return; built = key;
   wait(true); await new Promise(f => setTimeout(f, 40));
   if (!renderer) start();
-  [buildings] = await Promise.all([Promise.all(HALVES.filter(h => h[1] === 19.1 ? site.lat + radius / KY > 19.095 : site.lat - radius / KY < 19.105).map(async h => [loaded3d[h[0]] ??= await zbin('buildings' + h[0], Uint16Array), h[1]])), loadRoads().catch(() => {})]); if (key !== built) return;
+  [buildings] = await Promise.all([Promise.all(HALVES.filter(h => h[1] === 19.1 ? site.lat + radius / KY > 19.095 : site.lat - radius / KY < 19.105).map(async h => [await loadBuilt(h), h[1]])), loadRoads().catch(() => {})]); if (key !== built) return;
   let lost = false; if (base === 'sat') { wait(true, 'Loading the satellite picture…'); lost = !await getPhoto(); if (key !== built) return; if (lost) base = 'map'; }
   wipe(); G = ground(radius); loadDesign(); $('#v3-draw').hidden = true; box.classList.remove('sketching');
   const g = model.group = new THREE.Group(); g.add(...makeGround()); g.add(model.buildingsMesh = makeBuildings()); model.foot0 = model.foot; placeDesign(); g.add(model.treesMesh = makeTrees()); g.add(makeMark()); scene.add(g);
@@ -554,7 +597,7 @@ async function build() {
   box.classList.remove('busy');
 }
 if (innerWidth <= 860) $('#v3-panel').open = false; // on a phone, start with the list folded
-export const inside = () => ({THREE, model, G, sunAt, sunDay, sunHours, rooftops, siteCells, PLANTS, DESIGN, WIND, windAt, windSite, windGrid, camera, controls, onScreen, designSums, sketch}); // for checks
+export const inside = () => ({THREE, model, G, sunAt, sunDay, sunHours, rooftops, siteCells, PLANTS, DESIGN, WIND, windAt, windSite, windGrid, camera, controls, onScreen, designSums, sketch, MODS, addModel, turnTo, resize}); // for checks
 let watch = 0;
 export async function show() {
   box.hidden = false; open = true; blow(); clearInterval(watch); watch = setInterval(() => { if (!open) return; if (wanted() !== built) build().catch(fail); else if (PLANTS.on && model.plants && PLANTS.picked !== Object.values(pick).join()) plantsChanged(); }, 400);
