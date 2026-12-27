@@ -2,7 +2,7 @@
    (D, site, plot, radius, surface, painter…). Units are metres: x east, y up, z south. */
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=4.6.2';
+import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=5.1.2';
 
 const box = $('#view3d'), stage = $('#v3-stage'), note = $('#v3-note');
 // the satellite picture already shows real trees and roads, so the drawn ones start switched off there
@@ -11,7 +11,8 @@ let base = 'map', SHOW = SETS.map, photo = {key: '', tiles: []};
 const NAMES = {buildings: 'Buildings', trees: 'Trees', water: 'Water and streams', roads: 'Roads', links: 'Green corridors', reserve: 'Forest reserve edge'};
 const KNOWN = new THREE.Color('#e9b98a'), GUESS = new THREE.Color('#e4e1d8');
 // quiet ground colours, so that trees, buildings and water stand out
-const GROUND = {10: '#b7cda9', 20: '#d8d3a6', 30: '#dadfae', 40: '#dccfb4', 50: '#d9d4c7', 60: '#d6cfc0', 80: '#a9cbe2', 90: '#b4d3cb', 95: '#a5cdb9'};
+const near3 = (lat, lon) => { const v = inWindow(model.win, lat, lon); return v === 51 || v === 52 ? 50 : v || coverAt(lat, lon); }; // sharp land cover where it is loaded
+const GROUND = {51: '#d3cbbd', 52: '#e6e1d4', 10: '#b7cda9', 20: '#d8d3a6', 30: '#dadfae', 40: '#dccfb4', 50: '#d9d4c7', 60: '#d6cfc0', 80: '#a9cbe2', 90: '#b4d3cb', 95: '#a5cdb9'};
 let renderer, scene, camera, controls, sun, buildings, built = '', raf = 0, model = {}, open = false, G;
 
 const seeded = s => () => { s = (s * 16807) % 2147483647; return s / 2147483647; };
@@ -40,7 +41,7 @@ function paintGround() {
   const x = cv.getContext('2d'), u = size / 1700;
   x.clearRect(0, 0, size, size); x.save(); x.beginPath(); x.arc(size / 2, size / 2, size / 2 * G.R / G.half, 0, 7); x.clip();
   const P = painter(x, 0, 0, size, G.half, u);
-  if (sat) P.photo(photo.tiles); else P.grid(i => GROUND[D.lc10[i]] || '#d9d4c7', 1, D.fine);
+  if (sat) P.photo(photo.tiles); else if (model.win) P.grid(i => GROUND[model.win.a[i]] || '#d9d4c7', 1, model.win.m); else P.grid(i => GROUND[D.lc10[i]] || '#d9d4c7', 1, D.fine);
   if (SHOW.water) { if (!sat) P.fill(D.water.features, f => ({mangrove: '#93c4aa', wetland: '#a8d2c4', water: '#8fbcdc'})[f.properties.kind], 1); P.each(D.streams.features, '#3f86cf', f => f.properties.km2 > 2 ? 6 : 3.5); P.each(D.rivers.features, '#3f86cf', 7); }
   if (SHOW.roads) { if (D.net) for (const c of [4, 3]) D.net[c].forEach(l => P.line(l, '#f6f3ea', (c === 3 ? 5.5 : 3) * Math.min(1.6, 1000 / G.R))); P.each(D.roads.features, '#fbfaf6', f => f.properties.class === 'Highway' ? 13 : 7); P.each(D.roads.features, '#8d897c', f => f.properties.class === 'Highway' ? 5 : 2); }
   if (SHOW.reserve) { const edge = D.reserves.features.filter(f => !isEsz(f)); if (sat) P.each(edge, '#12351c', 12); P.each(edge, sat ? '#a6ec6f' : '#1b7837', 6); }
@@ -200,7 +201,7 @@ function layPlants() {
     const x = (cc + .5) * s - reach, z = (r + .5) * s - reach; if (x < box.x0 || x > box.x1 || z < box.z0 || z > box.z1) continue;
     const lat = site.lat - z / KY, lon = site.lon + x / k; if (!inRing(lat, lon, ring)) continue; all++;
     if (q.built[r * n + cc] === 2) continue;
-    const lc = coverAt(lat, lon); if (lc === 10 || lc === 95) { trees++; continue; } if (lc === 80 || lc === 90 || q.built[r * n + cc]) continue;
+    const lc = near3(lat, lon); if (lc === 10 || lc === 95) { trees++; continue; } if (lc === 80 || lc === 90 || q.built[r * n + cc]) continue;
     if (roads.some(([l, w]) => segDist(lat, lon, l) < w) || brooks.some(l => segDist(lat, lon, l) < 5) || ponds.some(f => dist(lat, lon, f.geometry) < 2)) continue;
     open.push({at: r * n + cc, x, z, edge: segDist(lat, lon, ring)});
   }
@@ -301,7 +302,7 @@ function designSums() {
   const l = model.mine, foot = l.reduce((s, _, i) => s + coversOf(i), 0), built = l.reduce((s, _, i) => s + coversOf(i) * DESIGN.list[i].n, 0), o = {foot, built, trees: 0, mang: 0, old: 0, stream: Infinity};
   l.forEach((q, i) => {
     const xs = q.map(p => p.x), zs = q.map(p => p.y); let n = 0, t = 0, m = 0, e = 0;
-    for (let x = Math.min(...xs) + .5; x < Math.max(...xs); x++) for (let z = Math.min(...zs) + .5; z < Math.max(...zs); z++) if (inPoly(x, z, q) && (!model.over[i] || model.over[i](x, z) !== null)) { n++; const v = coverAt(site.lat - z / KY, site.lon + x / kx(site.lat)); t += v === 10; m += v === 95; e += model.near.some(f => inPoly(x, z, f)); }
+    for (let x = Math.min(...xs) + .5; x < Math.max(...xs); x++) for (let z = Math.min(...zs) + .5; z < Math.max(...zs); z++) if (inPoly(x, z, q) && (!model.over[i] || model.over[i](x, z) !== null)) { n++; const v = near3(site.lat - z / KY, site.lon + x / kx(site.lat)); t += v === 10; m += v === 95; e += model.near.some(f => inPoly(x, z, f)); }
     const a = coversOf(i) / (n || 1); o.trees += t * a; o.mang += m * a; o.old += e * a;
     for (const [lat, lon] of DESIGN.list[i].p) for (const f of D.streams.features) o.stream = Math.min(o.stream, dist(lat, lon, f.geometry));
   });
@@ -561,7 +562,7 @@ function start() {
   $('#v3-tools').onclick = e => { const a = e.target.closest('[data-v3]')?.dataset.v3; if (a === 'home') home(); if (a === 'top') home(true); if (a === 'save') save(); };
   $('#v3-layers').onchange = e => { const k = e.target.value; SHOW[k] = e.target.checked; if (model[k + 'Mesh']) { model[k + 'Mesh'].visible = SHOW[k]; renderer.shadowMap.needsUpdate = true; } else paintGround(); draw(); };
 }
-const credit = () => 'Buildings and roads © OpenStreetMap' + (onPhoto() ? ` · Picture: ${SAT.by}` : ' · Land cover ESA WorldCover 2021');
+const credit = () => 'Buildings and roads © OpenStreetMap' + (onPhoto() ? ` · Picture: ${SAT.by}` : ' · Land cover: Meta and WRI, Sentinel-2 2026, ESA');
 function picture3d() { // the view with its credits written underneath
   renderer.render(scene, camera); const c = renderer.domElement, o = document.createElement('canvas'), f = Math.max(13, Math.min(26, c.width / 85)), g = o.getContext('2d');
   o.width = c.width; o.height = c.height + Math.round(f * 2); g.fillStyle = '#FBFAF6'; g.fillRect(0, 0, o.width, o.height); g.drawImage(c, 0, 0); g.fillStyle = '#46453E'; g.font = `${f}px sans-serif`; g.fillText(`BIO·X draft · ${DESIGN.list.length ? 'Blue: proposed building, a sketch · ' : ''}${SUN.on ? (SUN.map ? 'Hours of sun, ' : 'Sun at ' + clock(SUN.h) + ', ') + '21 ' + MON[SUN.m] + ' · ' : ''}${WIND.res ? `Wind from the ${wayOf(windData[WIND.set].dir)}, ${WIND.set.replace('after ', 'October and November ')}, simplified simulation · ` : ''}${PLANTS.on && model.plants?.P?.length ? 'Suggested plants, fully grown, not reviewed · ' : ''}${credit()}`, f, c.height + f * 1.35, o.width - f * 2); return o;
@@ -586,7 +587,8 @@ async function build() {
   if (!renderer) start();
   [buildings] = await Promise.all([Promise.all(HALVES.filter(h => h[1] === 19.1 ? site.lat + radius / KY > 19.095 : site.lat - radius / KY < 19.105).map(async h => [await loadBuilt(h), h[1]])), loadRoads().catch(() => {})]); if (key !== built) return;
   let lost = false; if (base === 'sat') { wait(true, 'Loading the satellite picture…'); lost = !await getPhoto(); if (key !== built) return; if (lost) base = 'map'; }
-  wipe(); G = ground(radius); loadDesign(); $('#v3-draw').hidden = true; box.classList.remove('sketching');
+  let win = null; if (radius <= 2000) { win = (await sharpWindow(site.lat - radius * 1.05 / KY, site.lon - radius * 1.05 / kx(site.lat), site.lat + radius * 1.05 / KY, site.lon + radius * 1.05 / kx(site.lat)).catch(() => null)); if (key !== built) return; }
+  wipe(); model.win = win; G = ground(radius); loadDesign(); $('#v3-draw').hidden = true; box.classList.remove('sketching');
   const g = model.group = new THREE.Group(); g.add(...makeGround()); g.add(model.buildingsMesh = makeBuildings()); model.foot0 = model.foot; placeDesign(); g.add(model.treesMesh = makeTrees()); g.add(makeMark()); scene.add(g);
   const R = G.R, s = sun.shadow.camera; s.left = s.bottom = -R * 1.05; s.right = s.top = R * 1.05; s.near = R * .3; s.far = R * 4; s.updateProjectionMatrix(); sun.shadow.normalBias = R * .0012; sun.shadow.bias = -.0004; drawDesign(); sunChanged(true); plantsChanged(); designPanel();
   camera.near = R / 150; camera.far = R * 14; controls.minDistance = R * .12; controls.maxDistance = R * 5.5; fit(); home();
