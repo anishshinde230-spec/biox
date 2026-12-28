@@ -246,7 +246,8 @@ ul { padding-left: 0; list-style: none; }
   nav a { padding: 6px 7px; }
   .main { flex-direction: column; overflow: visible; padding: 10px; gap: 10px; }
   .map-wrap { height: 56vh; flex: none; }
-  .sidebar { width: auto; order: 3; }
+  .map-wrap { order: 1; } .sidebar { width: auto; order: 2; flex: none; padding: 12px; } .panel { order: 3; } /* layers sit right under the map, as buttons */
+  #layerlist { display: flex; flex-wrap: wrap; gap: 6px; } .group { display: contents; } .group-title { display: none; } .layer-row { width: auto; border: 1.2px solid var(--line-soft); border-radius: 99px; padding: 6px 11px; } .layer-row[aria-pressed=true] { border-color: var(--ink); background: var(--paper-dim); } .sidebar-note { margin-top: 12px; } #legend .key { columns: 2; } #legend .fade { break-inside: avoid; }
   .panel { width: auto; overflow: visible; }
   .panel-top { position: static; }
   .catalog-body { flex-direction: column; }
@@ -328,3 +329,5 @@ table.water i { display: inline-block; width: 10px; height: 10px; margin-right: 
 table.fsi th, table.fsi td { text-align: right; } table.fsi th:first-child, table.fsi td:first-child { text-align: left; } table.fsi tr.on td { background: #e0ecd9; font-weight: 600; } .roof-in select { padding: 6px 8px; border: 1.3px solid var(--line); border-radius: 8px; background: var(--paper); font: inherit; } .dp-links { display: flex; flex-wrap: wrap; gap: 6px 16px; } .dp-links a, .linky { color: var(--green); text-decoration: underline; }
 .dp-say { background: var(--paper); border: 1.3px solid var(--line); border-radius: 8px; padding: 6px 10px; font-size: 12px; } .dp-say[hidden] { display: none; } .leaflet-top .dp-say { margin-top: 62px; }
 .dp-map { position: relative; margin-top: 3mm; border: 1px solid #b9b5a7; background: #fff; aspect-ratio: 2; } .dp-map img, .dp-map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+.fade { display: flex; align-items: center; gap: 8px; margin-top: 6px; } .fade input { flex: 1; min-width: 0; accent-color: var(--green); }

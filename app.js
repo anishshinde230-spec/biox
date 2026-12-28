@@ -24,7 +24,8 @@ L.control.scale({imperial: false, position: 'bottomleft'}).addTo(map);
 const siteLayer = L.layerGroup().addTo(map), dotLayer = L.layerGroup().addTo(map);
 map.on('mousemove', e => { $('#coords').textContent = `${e.latlng.lat.toFixed(4)}°N · ${e.latlng.lng.toFixed(4)}°E`; });
 
-const load = f => fetch('data/' + f, {cache: 'no-cache'}).then(r => { if (!r.ok) throw Error(f); return r; });
+const loadOnce = f => fetch('data/' + f, {cache: 'no-cache'}).then(r => { if (!r.ok) throw Error(f); return r; });
+const load = f => loadOnce(f).catch(() => new Promise(ok => setTimeout(ok, 1500)).then(() => loadOnce(f))); // a weak connection gets a second try
 const json = f => load(f + '.json').then(r => r.json());
 const bin = (f, T) => load(f + '.bin').then(r => r.arrayBuffer()).then(b => new T(b));
 
@@ -100,10 +101,10 @@ async function sharpWindow(y0, x0, y1, x1) {
 }
 const inWindow = (q, lat, lon) => { const i = q ? cell(lat, lon, q.m) : -1; return i < 0 ? 0 : q.a[i]; };
 // building outlines sorted into small boxes, for drawing only those in view
-let boxes = null;
+let boxes = null, boxesNow = null;
 const getBoxes = async () => boxes ??= Promise.all(HALVES.map(async h => [await loadBuilt(h), h[1]])).then(fs => {
   const g = new Map(); for (const [b, from] of fs) for (let i = 0; i < b.length;) { const k = Math.floor(b[i + 2] / 600) + ':' + Math.floor((from - 18.86) * 1000 / 3 + b[i + 3] / 600); let q = g.get(k); if (!q) g.set(k, q = []); q.push([b, from, i]); i += 2 + b[i + 1] * 2; }
-  return g;
+  return boxesNow = g;
 }).catch(e => { boxes = null; throw e; });
 const rgb = c => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
 const CoverLayer = L.GridLayer.extend({createTile(at, done) {
@@ -235,8 +236,32 @@ function watershedLayer() {
   const place = () => { if (!map.hasLayer(g)) return; names.clearLayers(); const b = map.getBounds(), v = {w: b.getWest(), e: b.getEast(), s: b.getSouth(), n: b.getNorth()}; for (const f of D.watersheds.features) { const p = roomIn(f.geometry, v); if (p) names.addLayer(L.tooltip({permanent: true, direction: 'center', className: 'ws-name', interactive: false}).setLatLng([p.lat, p.lon]).setContent(`<b>${esc(f.properties.name)}</b>${map.getZoom() < 13 ? '' : `<br>watershed, ${Math.round(f.properties.km2)} sq km`}`)); } };
   g.on('add', () => setTimeout(place)); map.on('moveend', place); return g;
 }
+function satLayer() {
+  const l = L.tileLayer(SAT.url, {maxNativeZoom: SAT.z, maxZoom: 19, zIndex: 2, attribution: 'Satellite: ' + esc(SAT.by)}), words = 'Satellite pictures are not loading. This network may block server.arcgisonline.com, or the internet is weak.'; let got = 0, lost = 0;
+  const say = t => { if (t || $('#msg').textContent === words) $('#msg').textContent = t; };
+  return l.on('loading', () => { got = lost = 0; }).on('tileload', () => { if (!got++) say(''); }).on('tileerror', () => { if (++lost > 3 && !got) say(words); }).on('remove', () => say(''));
+}
+/* ---------- figure-ground: buildings black, everything else white ---------- */
+const FIGKEY = [['#111111', 'Mapped building'], ['#ffffff', 'Open ground, roads, water, or a building missing from the map']];
+function* boxesIn(g, x0, y0, x1, y1) { for (let i = Math.floor((x0 - 72.76) / .003) - 1; i <= Math.floor((x1 - 72.76) / .003) + 1; i++) for (let j = Math.floor((y0 - 18.86) / .003) - 1; j <= Math.floor((y1 - 18.86) / .003) + 1; j++) yield* g.get(i + ':' + j) || []; }
+const FigureLayer = L.GridLayer.extend({createTile(at, done) {
+  const cv = document.createElement('canvas'), r = Math.min(2, window.devicePixelRatio || 1), S = 256, x = cv.getContext('2d'), n = S * 2 ** at.z; cv.width = cv.height = S * r; x.scale(r, r); x.fillStyle = '#fff'; x.fillRect(0, 0, S, S);
+  const lonOf = px => (at.x * S + px) / n * 360 - 180, latOf = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (at.y * S + py) / n))) * 180 / Math.PI, px = lon => (lon + 180) / 360 * n - at.x * S, py = lat => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n - at.y * S;
+  getBoxes().then(g => {
+    x.fillStyle = '#111';
+    for (const [b, from, o] of boxesIn(g, lonOf(0), latOf(S), lonOf(S), latOf(0))) { x.beginPath(); for (let k = 0; k < b[o + 1]; k++) x[k ? 'lineTo' : 'moveTo'](px(72.76 + b[o + 2 + k * 2] * 5e-6), py(from + b[o + 3 + k * 2] * 5e-6)); x.fill(); }
+    done(null, cv);
+  }).catch(e => { $('#msg').textContent = 'The building outlines could not be loaded. Switch the layer off and on to try again.'; delete live['Figure-ground']; done(e, cv); });
+  return cv;
+}});
+// building outlines around the site, for the report map and its map file
+function builtNear() {
+  const h = VIEW(), a = h / kx(site.lat), b = h / KY, out = []; if (!boxesNow) return {features: out};
+  for (const [q, from, o] of boxesIn(boxesNow, site.lon - a, site.lat - b, site.lon + a, site.lat + b)) { const r = []; for (let k = 0; k < q[o + 1]; k++) r.push([+(72.76 + q[o + 2 + k * 2] * 5e-6).toFixed(6), +(from + q[o + 3 + k * 2] * 5e-6).toFixed(6)]); r.push(r[0]); out.push({type: 'Feature', properties: {height_m: q[o] ? q[o] / 10 : null}, geometry: {type: 'Polygon', coordinates: [r]}}); }
+  return {features: out};
+}
 const LAYERS = [
-  ['Background', 'Satellite view', '#4d6b57', () => L.tileLayer(SAT.url, {maxNativeZoom: SAT.z, maxZoom: 19, zIndex: 2, attribution: 'Satellite: ' + esc(SAT.by)}), () => [['#4d6b57', 'About 0.5 m detail, dates vary']]],
+  ['Background', 'Satellite view', '#4d6b57', satLayer, () => [['#4d6b57', 'About 0.5 m detail, dates vary']]],
   ['Terrain', 'Slope', '#b5202a', () => picture(i => D.landcover[i] === 80 ? null : SL.find(s => D.slope[i] < s[0])[2], .65), () => SL.map(s => [s[2], s[1]])],
   ['Terrain', 'Aspect', '#8e5ea2', () => picture(i => D.aspect[i] > 8 ? null : AS[D.aspect[i]][1], .65), () => AS.map(a => [a[1], a[0]])],
   ['Terrain', 'Hill shading', '#8a8a8a', () => picture(i => hex(D.hillshade[i]), .5)],
@@ -246,6 +271,7 @@ const LAYERS = [
   ['Ecology', 'Land cover', '#2f7d3b', () => new CoverLayer({opacity: .88, maxZoom: 19, zIndex: 3, attribution: 'Land cover: Meta and WRI, Sentinel-2 2026, ESA'}), () => [10, 95, 30, 60, 50, 80].map(k => [LC[k][1], LC[k][0]]).concat([51, 52, 50].map(k => [FINE[k][1], (k === 51 ? 'Zoomed in: ' : '') + FINE[k][0].toLowerCase()]), [['transparent', 'Right at about 3 of 4 places tested. Bare soil may show as paved']])],
   ['Ecology', 'Green corridors', '#c2410c', () => L.layerGroup([picture(patchColour, .6), L.geoJSON(D.links, {interactive: false, style: {color: '#fff', weight: 6, opacity: .8}}), L.geoJSON(D.links, {interactive: false, style: f => ({color: f.properties.main ? LINKS.main : LINKS.other, weight: f.properties.main ? 4 : 3})})]), () => [[PATCH.big, 'Green patch, 5 hectares or more'], [PATCH.small, 'Small green patch'], [LINKS.main, 'Main link, draft'], [LINKS.other, 'Other link, draft']]],
   ['Ecology', 'Forest reserves*', '#1e6b36', () => L.geoJSON(D.reserves, {interactive: false, style: f => ({color: isEsz(f) ? '#c77d0a' : '#1e6b36', weight: 2, dashArray: isEsz(f) ? '6 5' : null, fillOpacity: isEsz(f) ? .05 : .2})}), () => [['#1e6b36', 'National park or sanctuary'], ['#c77d0a', 'Eco-sensitive zone'], ['transparent', '* not official boundaries']]],
+  ['City', 'Figure-ground', '#111111', () => new FigureLayer({maxZoom: 19, zIndex: 4, attribution: 'Buildings © OpenStreetMap'}), () => FIGKEY],
   ['City', 'BMC wards', '#7a5bb0', () => L.geoJSON(D.wards, {interactive: false, style: {color: '#7a5bb0', weight: 2, fillOpacity: .03}, onEachFeature: (f, l) => l.bindTooltip(f.properties.ward, {permanent: true, direction: 'center', className: 'river-name'})}), () => [['#7a5bb0', 'Ward edge, not official']]],
   ['City', 'Road network', '#46453E', roadLayer, () => [...NET.slice(1, 3).map(q => [q[1], q[0]]), [NET[3][1], 'Street, when zoomed in'], [NET[4][1], 'Service lane, zoomed in more']]],
   ['City', 'DP 2034 sheet', '#e69800', () => new DpSheet(), () => DPKEY],
@@ -263,7 +289,8 @@ function toggle(n, btn) {
   if (on) (live[n] ??= l[3]()).addTo(map); else live[n].remove();
   btn.setAttribute('aria-pressed', on);
   $('#legend').innerHTML = LAYERS.filter(x => x[4] && isOn(x[1]))
-    .map(x => `<div class="key"><b>${esc(x[1])}</b>${x[4]().map(k => `<div><span class="sw" style="background:${k[0]}"></span>${esc(k[1])}</div>`).join('')}</div>`).join('');
+    .map(x => `<div class="key"><b>${esc(x[1])}</b>${x[4]().map(k => `<div><span class="sw" style="background:${k[0]}"></span>${esc(k[1])}</div>`).join('')}${x[1] === 'DP 2034 sheet' ? `<label class="fade">DP strength <input type="range" id="dp-fade" min="10" max="100" value="${Math.round(dpFade * 100)}" aria-label="How solid the DP sheet is"></label>` : ''}</div>`).join('');
+  if ($('#dp-fade')) $('#dp-fade').oninput = e => { dpFade = e.target.value / 100; live['DP 2034 sheet']?.pic?.setOpacity(dpFade); };
   hud();
 }
 function layerPanel() {
@@ -465,12 +492,13 @@ function plotTools() {
   const n = drawing?.length;
   $('#plot-tools').innerHTML = drawing
     ? `<p class="soft">${n ? `${n} corner${n > 1 ? 's' : ''} marked. ${n < 3 ? 'Keep clicking around the edge.' : 'Press Finish when the outline is right.'}` : 'Click each corner of the plot on the map, in order.'}</p><div class="radius-row"><button data-p="undo"${n ? '' : ' disabled'}>Undo</button><button data-p="cancel">Cancel</button><button data-p="finish" class="go"${n > 2 ? '' : ' disabled'}>Finish</button></div>`
-    : `<div class="radius-row"><button data-p="draw">${plot ? 'Redraw plot' : 'Draw plot boundary'}</button>${plot ? '<button data-p="clear">Remove plot</button>' : ''}${site ? '<button data-p="report" class="go">Site report</button>' : ''}</div>`;
+    : `<div class="radius-row"><button data-p="draw">${plot ? 'Redraw plot' : 'Draw plot boundary'}</button>${plot ? '<button data-p="clear">Remove plot</button>' : ''}${site ? '<button data-p="report" class="go">Site report</button>' : ''}</div>${site ? `<div class="radius-row" style="margin-top:8px"><button data-p="cad">CAD drawing (DXF), ${rlabel()}</button></div><p id="cad-say" class="soft" role="status"></p>` : ''}`;
   $('#plot-tools').querySelectorAll('button').forEach(b => b.onclick = () => plotAct(b.dataset.p));
 }
 function plotAct(a) {
   $('#msg').textContent = '';
   if (a === 'report') return openReport();
+  if (a === 'cad') return cadSave($('[data-p="cad"]'), $('#cad-say'));
   if (a === 'draw') { drawing = []; dotLayer.clearLayers(); map.doubleClickZoom.disable(); $('#map').scrollIntoView({block: 'nearest'}); }
   if (a === 'undo') drawing.pop();
   if (a === 'finish') { if (!setPlot(drawing)) return; drawing = null; map.fitBounds(L.latLngBounds(plot.pts).pad(1)); }
@@ -719,7 +747,7 @@ function render() {
   const sens = SENSITIVE.map(n => D.byName.get(n)).filter(Boolean);
   const all = protect(c), top = all.slice(0, 3), rest = all.slice(3);
   $('#out').innerHTML = `
-  <section><h2>What matters most</h2>
+  ${water && !plot ? '<section><p class="caution"><b>This point is in water.</b> Choose a point on land for advice about a building site.</p></section>' : ''}<section><h2>What matters most</h2>
     ${top.length ? `<ol class="top3">${top.map(x => `<li>${x}</li>`).join('')}</ol>` : '<p>Our map layers show no specific feature here. Survey the site before deciding.</p>'}
     ${rest.length ? `<details class="more-of"><summary>Show ${rest.length} more</summary><ul class="protect">${rest.map(x => `<li>${x}</li>`).join('')}</ul></details>` : ''}
     <p class="soft">Draft. No ecologist has checked this yet.</p></section>
@@ -754,7 +782,7 @@ function render() {
   ${linkSection(c)}
   ${planSection()}
   ${rainSection(c)}
-  <section>${folded('sure', 'How sure is this?', 'What to trust, and what to check', `<ul class="protect sure"><li>No record does not mean a species is absent. Few people record wildlife on most plots.</li><li><b>Birds expected here:</b> tested on 99 surveyed places the method had not seen. Birds it called likely were really recorded there about 9 times in 10.</li><li><b>Plants to add:</b> they follow habitat rules, because there are too few records to test. They are native to India by at least one source.</li><li><b>Food for birds, butterflies and bees:</b> from published studies, many from other regions.</li><li><b>Nesting and other advice:</b> general principles. An ecologist must check them.</li><li>Most plant, insect and animal records are licensed for non-commercial use only.</li></ul>`)}</section>`;
+  <section>${folded('sure', 'How sure is this?', 'What to trust, and what to check', `<ul class="protect sure"><li>No record does not mean a species is absent. Few people record wildlife on most plots.</li><li><b>Birds expected here:</b> tested on 270 surveyed places the method had not seen. Birds it called likely were really recorded there about 9 times in 10.</li><li><b>Plants to add:</b> they follow habitat rules, because there are too few records to test. They are native to India by at least one source.</li><li><b>Food for birds, butterflies and bees:</b> from published studies, many from other regions.</li><li><b>Nesting and other advice:</b> general principles. An ecologist must check them.</li><li>Most plant, insect and animal records are licensed for non-commercial use only.</li></ul>`)}</section>`;
   renderExpected.c = c; renderExpected.E = null;
   renderIdeas(c);
   document.querySelectorAll('#bees [data-key]').forEach(b => b.onclick = () => openCard(D.byKey.get(b.dataset.key), null));
@@ -1136,10 +1164,10 @@ async function openCard(s, n) {
   if (live() && $('#cat-wiki')) $('#cat-wiki').innerHTML = text;
 }
 function about() {
-  openModal('About BIO·X', `<div class="about">
+  openModal('About BIO·X', `<div class="about"><p class="soft">Version 5.5, 28 December 2026. This version has 14 map layers, including Satellite view and DP 2034 sheet. If you see fewer, ask for the new link.</p>
     <h3>Goal</h3><p>Help retain and preserve the local ecosystem. Every layer is here because it explains which species can live on a site and how a design can protect them.</p>
-    <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from tree heights and 2026 satellite pictures, streams and watersheds calculated from terrain.</li><li>Land cover: we compared 142 random places with satellite pictures. The map was right on about 73% of the area. It blurs single trees, lanes and small buildings.</li><li>Rain collection and runoff use published shares for roofs, paving and soil. They are rough and not checked on any site.</li></ul>
-    <h3>Please keep in mind</h3><ul><li>No record does not mean a species is absent.</li><li>Ward edges come from OpenStreetMap and are not official.</li>${document.documentElement.dataset.wind === 'off' ? '' : '<li>Wind paths are a simplified simulation, using NASA POWER wind for 2021 to 2025.</li>'}${DP.off ? '' : '<li>Planning details are read live from the map service of BMC’s DP 2034 page. They are not a DP remark. Get the official remark before you design.</li>'}<li>Locations of threatened species are hidden to protect them.</li><li>Forest reserve boundaries come from OpenStreetMap and are not official.</li><li>Seasons come from dated sightings and volunteer flowering notes. They do not show breeding.</li><li>Slope and aspect are unreliable inside the built-up city.</li><li>Native status, planting ideas and protection advice need review by a botanist or ecologist.</li><li>Soil is a rough estimate from a worldwide model, and does not cover the south of the city yet. Aquifers are not available yet.</li><li>Rain is from the Santacruz weather station. The app does not predict flooding.</li><li>Green corridors are draft links. The exact routes are not proven.</li></ul>
+    <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from tree heights and 2026 satellite pictures, streams and watersheds calculated from terrain.</li><li>Land cover: we compared 360 random places with satellite pictures. The map was right at about 3 of 4. Bare soil may show as paved.</li><li>Buildings: many are missing from the open map. Only about 3 in 10 places that we saw as buildings lie inside a mapped outline, so roof areas, 3D views and CAD drawings are incomplete.</li><li>Rain collection and runoff use published shares for roofs, paving and soil. They are rough and not checked on any site.</li></ul>
+    <h3>Please keep in mind</h3><ul><li>No record does not mean a species is absent.</li><li>Ward edges come from OpenStreetMap and are not official.</li>${document.documentElement.dataset.wind === 'off' ? '' : '<li>Wind paths are a simplified simulation, using NASA POWER wind for 2021 to 2025.</li>'}${DP.off ? '' : '<li>Planning details are read live from the map service of BMC’s DP 2034 page. They are not a DP remark. Get the official remark before you design.</li>'}<li>Locations of threatened species are hidden to protect them.</li><li>Forest reserve boundaries come from OpenStreetMap and are not official.</li><li>Seasons come from dated sightings and volunteer flowering notes. They do not show breeding.</li><li>Slope and aspect are unreliable inside the built-up city.</li><li>Native status, planting ideas and protection advice need review by a botanist or ecologist.</li><li>Soil is a rough estimate from a worldwide model, and does not cover the south of the city yet. Aquifers are not available yet.</li><li>Rain is from the nearer of the Santacruz and Colaba weather stations. The app does not predict flooding.</li><li>Green corridors are draft links. The exact routes are not proven.</li></ul>
     <h3>Who made it</h3><p>Concept and design by Ar. Anish. BIO·X, Mumbai pilot, first draft, 2026. Please name BIO·X and the maker when you show or cite it.</p>
     <h3>Sources</h3><p class="soft">GBIF.org · Kew World Checklist of Vascular Plants · GRIIS India · IUCN Red List via GBIF · HOSTS, Natural History Museum London · Global Biotic Interactions (GloBI) · Wikidata and Wikipedia · Copernicus DEM · ESA WorldCover 2021 · Copernicus Sentinel-2 2026 · Meta and World Resources Institute tree heights · OpenLandMap-soildb · India Meteorological Department · ${HAS_SAT ? 'Esri World Imagery · ' : ''} OpenStreetMap contributors. The full list is in the project's references document.</p>
     <p class="soft">Most precisely located species records are licensed for non-commercial use only.</p></div>`);
@@ -1268,6 +1296,7 @@ const SHEETS = [
   {id: 'hill', n: 'Hill shading', src: 'Calculated from ' + DEM + ', drawn smooth', grid: 'hillshade', about: 'shade value 0 to 255', paint: P => P.shade(1), key: () => []},
   {id: 'reserve', n: 'Forest reserves', src: OSM + '. Not an official boundary', vec: () => D.reserves, paint: P => { const r = D.reserves.features; P.fill(r.filter(f => !isEsz(f)), '#1e6b36', .3); P.each(r.filter(f => !isEsz(f)), '#1e6b36', 5); P.each(r.filter(isEsz), '#c77d0a', 5, [14, 10]); }, key: () => [['#1e6b36', 'National park or sanctuary'], ['#c77d0a', 'Eco-sensitive zone']]},
   {id: 'roads', n: 'Road network', src: OSM, vec: netGeo, paint: P => { if (D.net) for (const c of [4, 3]) D.net[c].forEach(l => P.line(l, NET[c][1], c === 3 ? 2.2 : 1.3)); P.each(D.roads.features, f => f.properties.class === 'Highway' ? '#A5321C' : '#46453E', f => f.properties.class === 'Highway' ? 7 : 4); }, key: () => NET.slice(1).map(q => [q[1], q[0]])},
+  {id: 'figure', n: 'Figure-ground', src: OSM + '. Many buildings are missing', vec: builtNear, white: true, paint: P => P.fill(builtNear().features, '#111111', 1), key: () => FIGKEY},
   {id: 'records', n: 'Species records', src: 'GBIF. Threatened species are left out', paint: P => { for (const r of D.records) { const s = D.species[r[0]], g = s.g; P.dot(r[2], r[1], 7, g === 'Plants' ? '#1b7837' : g === 'Insects' ? '#7b3294' : '#b35806'); } }, key: () => [['#1b7837', 'Plant'], ['#7b3294', 'Insect'], ['#b35806', 'Other animal']]},
 ];
 const chosen = new Set(HAS_SAT ? ['sat', 'land', 'links', 'height'] : ['land', 'links', 'height']);
@@ -1286,8 +1315,8 @@ function sheet(l, px) {
   if (!sheetCache.has(key)) {
     const cv = document.createElement('canvas'), x = cv.getContext('2d'); cv.width = cv.height = px;
     const P = painter(x, 0, 0, px, VIEW(), px / 1000); P.begin();
-    if (!l.grid && !l.plain) P.shade(.25);
-    l.paint(P, px); if (l.id !== 'roads' && !l.plain) P.roads('rgba(70,69,62,.45)');
+    if (!l.grid && !l.plain && !l.white) P.shade(.25);
+    l.paint(P, px); if (l.id !== 'roads' && !l.plain && !l.white) P.roads('rgba(70,69,62,.45)');
     P.circle(l.plain ? '#fff' : undefined); P.site(6); P.scale(); P.north(); P.end(); sheetCache.set(key, cv);
   }
   return sheetCache.get(key);
@@ -1343,6 +1372,7 @@ function layerSide() {
     ${SHEETS.map(l => `<div class="lay"><label><input type="checkbox" data-l="${l.id}"${chosen.has(l.id) ? ' checked' : ''}> ${esc(l.n)}</label><span><button data-png="${l.id}" aria-label="Download ${esc(l.n)} as an image">Image</button>${l.grid || l.vec ? `<button data-gis="${l.id}" aria-label="Download ${esc(l.n)} as a map file">Map file</button>` : ''}</span></div>`).join('')}
     <div class="lay off"><label><input type="checkbox" disabled> Soil type</label><span class="soft">No reliable map</span></div>
     <p class="soft">Soil is given as a rough estimate in the report text. The free soil map shows almost the same soil everywhere here, so it would mislead as a map.</p>
+    <h3>CAD drawing</h3><p class="soft">Buildings, roads, railways, water and rough contours in the study circle, on separate layers. For AutoCAD, SketchUp Pro, Revit or Rhino.</p><button class="pill" id="get-cad">CAD drawing (DXF)</button><p class="soft" id="cad-say2" role="status"></p>
     <h3>Site section in Google Earth</h3><p class="soft">Download this file and open it in Google Earth Pro. Right-click a section line in the list, then choose Show Elevation Profile.</p><button class="pill" id="get-kml">Google Earth file</button>
     ${plot ? '<button class="pill" id="get-plot">Download plot boundary</button>' : ''}
     <p class="soft">Map files open in QGIS or ArcGIS: GeoTIFF for squares, GeoJSON for lines and shapes. They cover the study circle. Keep the source credit when you use them.</p>`;
@@ -1350,6 +1380,7 @@ function layerSide() {
   box.querySelectorAll('[data-l]').forEach(b => b.onchange = () => { chosen[b.checked ? 'add' : 'delete'](b.dataset.l); if (mode !== 'full') setMode('full'); else drawReport(); });
   box.querySelectorAll('[data-png]').forEach(b => b.onclick = () => { const l = L_(b.dataset.png); sheetPNG(l).toBlob(q => save(q, fileBase(l) + '.png')); });
   box.querySelectorAll('[data-gis]').forEach(b => b.onclick = () => { const l = L_(b.dataset.gis); if (l.grid) save(new Blob([geotiff(l)], {type: 'image/tiff'}), fileBase(l) + '.tif'); else save(new Blob([geojson(l)], {type: 'application/geo+json'}), fileBase(l) + '.geojson'); });
+  $('#get-cad').onclick = () => cadSave($('#get-cad'), $('#cad-say2'));
   $('#get-kml').onclick = () => save(new Blob([kml()], {type: 'application/vnd.google-earth.kml+xml'}), fileBase({n: 'Site sections'}) + '.kml');
   if ($('#get-plot')) $('#get-plot').onclick = () => save(new Blob([JSON.stringify({type: 'FeatureCollection', name: 'Plot', features: [{type: 'Feature', properties: {name: cleanName(), area_sq_m: Math.round(plot.m2)}, geometry: {type: 'Polygon', coordinates: [plot.ring]}}]})], {type: 'application/geo+json'}), fileBase({n: 'Plot boundary'}) + '.geojson');
 }
@@ -1541,7 +1572,7 @@ async function openReport() {
   wait('Waiting for bird records, up to a minute.');
   while (birds.state === 'load' && !stale()) await new Promise(f => setTimeout(f, 300));
   if (stale()) return;
-  wait('Getting species photos and the satellite picture.'); await Promise.all([loadSatellite(), loadRoads().catch(() => {}), plotWater().catch(() => {}), plot && !DP.off ? dpGet().catch(() => {}) : null, sharpReport(me)]); if (stale()) return; sheetCache = new Map();
+  wait('Getting species photos and the satellite picture.'); await Promise.all([loadSatellite(), getBoxes().catch(() => {}), loadRoads().catch(() => {}), plotWater().catch(() => {}), plot && !DP.off ? dpGet().catch(() => {}) : null, sharpReport(me)]); if (stale()) return; sheetCache = new Map();
   const R = reportData(); drawReport();
   await getPhotos([...birds.list.slice(0, 40), ...R.native, ...found.Insects.slice(0, 20), ...found.Animals.slice(0, 15), ...R.used, ...R.exp.bird.slice(0, 12), ...R.exp.plants.slice(0, 12)].map(x => x.s));
   if (stale()) return;
@@ -1658,7 +1689,7 @@ document.querySelectorAll('.view-toggle .view-btn').forEach(b => b.onclick = asy
   if (to3d && !site) { $('#view-toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#view-toast').classList.remove('show'), 3200); return; }
   document.querySelectorAll('.view-toggle .view-btn').forEach(q => { q.classList.toggle('active', q === b); q.setAttribute('aria-pressed', q === b); });
   $('.map-wrap').classList.toggle('in-3d', to3d);
-  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=5.3'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
+  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=5.5'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
   else { view3d?.hide(); $('#view3d').hidden = true; map.invalidateSize(); }
 });
 document.querySelectorAll('[data-nav]').forEach(a => a.onclick = e => {
@@ -1707,5 +1738,5 @@ const ready = Promise.all([json('meta'), json('species'), json('records'), json(
     const g = k => D.species.filter(s => s.g === k).length;
     return {plants: g('Plants'), birds: g('Birds'), insects: g('Insects'), animals: D.species.length - g('Plants') - g('Birds') - g('Insects')};
   })
-  .catch(e => { $('#msg').textContent = 'The map data could not be loaded. Open the app with "Open Borivali app.bat".'; console.error(e); });
+  .catch(e => { const t = 'The map data could not be loaded. Check the internet, then reload the page.'; $('#msg').textContent = t; $('#layerlist').innerHTML = `<p class="soft">${t}</p>`; console.error(e); });
 window.BIOX = {ready, map};

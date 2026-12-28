@@ -107,6 +107,7 @@ function dpPicture(a, b, w, h, z) { // a south-west, b north-east
   const p = DPM.project(a), q = DPM.project(b), near = z >= 16;
   return DP.url.replace('/identify', '/export?') + new URLSearchParams({bbox: [p.x, p.y, q.x, q.y].join(), bboxSR: 3857, imageSR: 3857, size: `${w},${h}`, dpi: near ? 96 : z >= 15 ? 78 : 39, format: 'png32', transparent: true, layers: 'show:' + (near ? '102,1103,1553' : dpMain), f: 'image'});
 }
+let dpFade = .85;
 const DpSheet = L.Layer.extend({
   onAdd(m) { if (!m.getPane('dp')) { m.createPane('dp').style.zIndex = 300; m.getPane('dp').style.pointerEvents = 'none'; } m.on('moveend', this.ask, this); this.say = L.control({position: 'topright'}); this.say.onAdd = () => { const d = L.DomUtil.create('div', 'dp-say'); d.setAttribute('role', 'status'); return d; }; this.say.addTo(m); this.load(); },
   onRemove(m) { m.off('moveend', this.ask, this); clearTimeout(this.t); this.run = (this.run || 0) + 1; this.pic?.remove(); this.next?.remove(); this.pic = this.next = null; this.say.remove(); },
@@ -116,7 +117,7 @@ const DpSheet = L.Layer.extend({
     const m = this._map, run = this.run = (this.run || 0) + 1; if (!m) return; this.next?.remove(); this.next = null; const z = m.getZoom(), s = m.getSize();
     if (z < 14) { this.pic?.remove(); this.pic = null; return this.tell('Zoom in to see the DP 2034 sheet'); } if (!s.x || !s.y) return;
     this.tell('Loading the DP 2034 sheet from BMC, about 10 seconds…'); const b = m.getBounds(), n = this.next = L.imageOverlay(dpPicture(b.getSouthWest(), b.getNorthEast(), s.x, s.y, z), b, {pane: 'dp', opacity: 0, alt: 'DP 2034 sheet, BMC'});
-    n.on('load', () => { if (run !== this.run) return; this.pic?.remove(); this.pic = n; this.next = null; n.setOpacity(.85); this.tell(z < 16 ? 'Zoom in more for reservation codes and plot lines' : ''); });
+    n.on('load', () => { if (run !== this.run) return; this.pic?.remove(); this.pic = n; this.next = null; n.setOpacity(dpFade); this.tell(z < 16 ? 'Zoom in more for reservation codes and plot lines' : ''); });
     n.on('error', () => { if (run !== this.run) return; n.remove(); this.next = null; this.tell('BMC’s map did not answer. <button class="linky">Try again</button>'); }); n.addTo(m);
   },
   getAttribution: () => 'DP 2034: BMC, not an official copy'
