@@ -331,3 +331,4 @@ table.fsi th, table.fsi td { text-align: right; } table.fsi th:first-child, tabl
 .dp-map { position: relative; margin-top: 3mm; border: 1px solid #b9b5a7; background: #fff; aspect-ratio: 2; } .dp-map img, .dp-map svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 
 .fade { display: flex; align-items: center; gap: 8px; margin-top: 6px; } .fade input { flex: 1; min-width: 0; accent-color: var(--green); }
+.r-page table.srcs { font-size: 6.6pt; line-height: 1.3; } .r-page table.srcs th, .r-page table.srcs td { padding: .35mm 1.5mm .35mm 0; } .r-page table.srcs td:first-child { white-space: nowrap; } .r-page table.srcs td:nth-child(2) { white-space: normal; }

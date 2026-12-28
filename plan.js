@@ -10,7 +10,7 @@ const ROADS = ['Less than 9 m', '9 m to under 12 m', '12 m to under 18 m', '18 m
 
 async function dpAsk(layers, geometry, type, shapes) {
   const ys = plot.pts.map(q => q[0]), xs = plot.pts.map(q => q[1]), body = new URLSearchParams({geometry: JSON.stringify({...geometry, spatialReference: {wkid: 4326}}), geometryType: type, sr: 4326, layers: 'all:' + layers.join(), tolerance: 0, mapExtent: [Math.min(...xs) - .001, Math.min(...ys) - .001, Math.max(...xs) + .001, Math.max(...ys) + .001].join(), imageDisplay: '800,800,96', returnGeometry: shapes, maxAllowableOffset: 0.000003, f: 'json'});
-  const r = await fetch(DP.url, {method: 'POST', body, signal: AbortSignal.timeout(40000)}); if (!r.ok) throw Error(r.status); const j = await r.json(); if (j.error || !j.results) throw Error('no answer');
+  const ask = async ms => { const r = await fetch(DP.url, {method: 'POST', body, signal: AbortSignal.timeout(ms)}); if (!r.ok) throw Error(r.status); const j = await r.json(); if (j.error || !j.results) throw Error('no answer'); return j; }, j = await ask(15000).catch(() => ask(40000)); // its server sometimes hangs, so ask twice
   return j.results.map(x => ({id: x.layerId, g: x.geometry, a: Object.fromEntries(Object.entries(x.attributes).map(([k, v]) => [k.toLowerCase(), /^(null|<null>|\s*)$/i.test(v ?? '') ? '' : String(v).trim()]))}));
 }
 const inRings = (y, x, g) => (g?.rings || []).reduce((s, r) => s !== inRing(y, x, r), false);
@@ -100,27 +100,48 @@ function drawPlan() {
 // one page of the report
 const planPage = () => { if (DP.off || !plot) return ''; const r = plot.dp, w = r ? plot.road ?? dpGuess(r) : 0, h = plot.tall ?? 15; return `<h2>Planning · DP 2034</h2>${r ? `<div class="r-two r-even"><div>${dpRows(r)}</div><div><h3>Check before you design</h3>${dpFlags(r)}<h3>How much can be built</h3>${dpFsi(r, w)}<p class="cap">Road width ${w || 'not known'}${w ? ' m' : ''}${plot.road == null && w ? ', a first guess from the widest road line at the plot edge' : ''}. ${DPFSI}</p></div></div><p class="cap"><b>${DPNOTE}</b> Read ${r.at.toLocaleDateString('en-IN', {day: 'numeric', month: 'long', year: 'numeric'})} from the map service of dpremarks.mcgm.gov.in.</p>${planMap()}` : '<p>BMC’s DP 2034 map service did not answer. Get the DP remark from dpremarks.mcgm.gov.in.</p>'}`; };
 const rulePage = () => { const r = !DP.off && plot?.dp; if (!r) return ''; const h = plot.tall ?? 15; return `<h2>Main building rules · DCPR 2034</h2><p>Worked out for a building ${h} m high${plot.road ?? dpGuess(r) ? ` on a road ${plot.road ?? dpGuess(r)} m wide` : ''}, on about ${dpArea(dpNet(r))} of land.</p>${dpRules(r, plot.road ?? dpGuess(r), h)}<p class="cap"><b>${DPRULE}</b></p>`; };
-/* ---------- the DP sheet as a map layer: BMC draws it, one picture for each view ---------- */
-const DPM = L.CRS.EPSG3857, dpMain = '0,46,47,44,45,48,49,3,4';
+/* ---------- the DP sheet as a map layer: BMC draws it, in small squares sent together ---------- */
+// Only the parts of the DP that show at a scale are asked for. Asking for BMC's whole group gives the same picture and takes three times as long
+const DPM = L.CRS.EPSG3857, dpMain = '0,46,47,44,45,48,49,3,4', dpNear = dpMain + ',1,2,5,6,13,1504,81,192,92,83,61,60,57,85,1503,41,2259,64,1149,19,39,42,43,2260';
+// places with their own plan, drawn on top: Gorai and Manori; Bandra-Kurla Complex; Oshiwara. [west, south, east, north, layer]
+const DPOWN = [[72.775, 19.192, 72.826, 19.268, 1103], [72.816, 19.040, 72.840, 19.056, 1553], [72.863, 19.049, 72.877, 19.077, 1553], [72.834, 19.143, 72.845, 19.154, 1553]];
+const dpOwn = (a, b) => [...new Set(DPOWN.filter(q => q[0] < b.lng && q[2] > a.lng && q[1] < b.lat && q[3] > a.lat).map(q => q[4]))].join();
 // BMC draws zones only when close. A smaller dpi tells its server that the map is closer than it is
-function dpPicture(a, b, w, h, z) { // a south-west, b north-east
+function dpPicture(a, b, w, h, z, layers) { // a south-west, b north-east
   const p = DPM.project(a), q = DPM.project(b), near = z >= 16;
-  return DP.url.replace('/identify', '/export?') + new URLSearchParams({bbox: [p.x, p.y, q.x, q.y].join(), bboxSR: 3857, imageSR: 3857, size: `${w},${h}`, dpi: near ? 96 : z >= 15 ? 78 : 39, format: 'png32', transparent: true, layers: 'show:' + (near ? '102,1103,1553' : dpMain), f: 'image'});
+  return DP.url.replace('/identify', '/export?') + new URLSearchParams({bbox: [p.x, p.y, q.x, q.y].join(), bboxSR: 3857, imageSR: 3857, size: `${w},${h}`, dpi: near ? 96 : z >= 15 ? 78 : 39, format: 'png8', transparent: true, layers: 'show:' + (layers || (near ? [dpNear, dpOwn(a, b)].filter(Boolean).join() : dpMain)), f: 'image'});
+}
+// BMC's server sometimes hangs. Give up after a while and ask again, up to three times
+function dpFetch(img, url, done) {
+  let n = 0, t; const end = e => { clearTimeout(t); img.onload = img.onerror = null; done(e); };
+  const again = () => { clearTimeout(t); if (img.gone) return; if (n > 2) return end(Error('BMC did not answer')); img.onload = () => end(); img.onerror = () => { clearTimeout(t); t = setTimeout(again, 700 * n); }; t = setTimeout(again, [10000, 15000, 25000][n]); img.src = url + (n ? '&try=' + n : ''); n++; };
+  again();
 }
 let dpFade = .85;
-const DpSheet = L.Layer.extend({
-  onAdd(m) { if (!m.getPane('dp')) { m.createPane('dp').style.zIndex = 300; m.getPane('dp').style.pointerEvents = 'none'; } m.on('moveend', this.ask, this); this.say = L.control({position: 'topright'}); this.say.onAdd = () => { const d = L.DomUtil.create('div', 'dp-say'); d.setAttribute('role', 'status'); return d; }; this.say.addTo(m); this.load(); },
-  onRemove(m) { m.off('moveend', this.ask, this); clearTimeout(this.t); this.run = (this.run || 0) + 1; this.pic?.remove(); this.next?.remove(); this.pic = this.next = null; this.say.remove(); },
-  ask() { clearTimeout(this.t); this.t = setTimeout(() => this.load(), 500); },
-  tell(t) { const e = this.say.getContainer(); if (e) { e.innerHTML = t; e.hidden = !t; e.querySelector('button')?.addEventListener('click', () => this.load()); } },
-  load() {
-    const m = this._map, run = this.run = (this.run || 0) + 1; if (!m) return; this.next?.remove(); this.next = null; const z = m.getZoom(), s = m.getSize();
-    if (z < 14) { this.pic?.remove(); this.pic = null; return this.tell('Zoom in to see the DP 2034 sheet'); } if (!s.x || !s.y) return;
-    this.tell('Loading the DP 2034 sheet from BMC, about 10 seconds…'); const b = m.getBounds(), n = this.next = L.imageOverlay(dpPicture(b.getSouthWest(), b.getNorthEast(), s.x, s.y, z), b, {pane: 'dp', opacity: 0, alt: 'DP 2034 sheet, BMC'});
-    n.on('load', () => { if (run !== this.run) return; this.pic?.remove(); this.pic = n; this.next = null; n.setOpacity(dpFade); this.tell(z < 16 ? 'Zoom in more for reservation codes and plot lines' : ''); });
-    n.on('error', () => { if (run !== this.run) return; n.remove(); this.next = null; this.tell('BMC’s map did not answer. <button class="linky">Try again</button>'); }); n.addTo(m);
+const dpKept = new Map(); // squares already drawn, so that moving back costs nothing
+const DpSheet = L.GridLayer.extend({
+  options: {tileSize: 512, minZoom: 14, maxZoom: 19, pane: 'dp', opacity: 1, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, attribution: 'DP 2034: BMC, not an official copy'},
+  initialize() { this.lost = 0; this.on('loading', () => { this.busy = true; this.tell(); }).on('load', () => { this.busy = false; this.tell(); }).on('tileunload', e => e.tile.querySelectorAll('img').forEach(i => { i.gone = true; })); },
+  onAdd(m) {
+    if (!m.getPane('dp')) { m.createPane('dp').style.zIndex = 300; m.getPane('dp').style.pointerEvents = 'none'; } this.options.opacity = dpFade; this.lost = 0; this.busy = false;
+    this.say = L.control({position: 'topright'}); this.say.onAdd = () => { const d = L.DomUtil.create('div', 'dp-say'); d.setAttribute('role', 'status'); L.DomEvent.disableClickPropagation(d); return d; }; this.say.addTo(m); m.on('zoomend', this.zoomed, this);
+    L.GridLayer.prototype.onAdd.call(this, m); this.tell();
   },
-  getAttribution: () => 'DP 2034: BMC, not an official copy'
+  onRemove(m) { m.off('zoomend', this.zoomed, this); L.GridLayer.prototype.onRemove.call(this, m); this.say.remove(); },
+  zoomed() { this.lost = 0; this.tell(); },
+  tell() {
+    const e = this.say?.getContainer(); if (!e || !this._map) return; const z = this._map.getZoom();
+    const t = z < 14 ? 'Zoom in to see the DP 2034 sheet' : this.busy ? 'Loading the DP 2034 sheet from BMC…' : this.lost ? 'BMC’s map did not answer for part of this view. <button class="linky">Try again</button>' : z < 16 ? 'Zoom in more for reservation codes and plot lines' : '';
+    e.innerHTML = t; e.hidden = !t; e.querySelector('button')?.addEventListener('click', () => { this.lost = 0; this.redraw(); });
+  },
+  createTile(at, done) {
+    const box = document.createElement('div'), S = 512, m = this._map, a = m.unproject([at.x * S, (at.y + 1) * S], at.z), b = m.unproject([(at.x + 1) * S, at.y * S], at.z), own = at.z > 15 && dpOwn(a, b);
+    const put = (layers, end) => {
+      const k = [at.z, at.x, at.y, layers].join('/'), old = dpKept.get(k), i = old && !old.parentNode ? old : new Image(); i.gone = false; i.alt = ''; i.style.cssText = `position:absolute;inset:0;width:${S}px;height:${S}px`; box.append(i); if (i === old) return setTimeout(end);
+      dpFetch(i, dpPicture(a, b, S, S, at.z, layers), e => { if (e) { this.lost++; i.remove(); } else { dpKept.set(k, i); if (dpKept.size > 150) dpKept.delete(dpKept.keys().next().value); } end(); });
+    };
+    put(at.z > 15 ? dpNear : dpMain, () => { done(null, box); if (own) put(own, () => this.tell()); }); return box;
+  }
 });
 // colours as BMC's own map service gives them
 const DPKEY = [['#fffaf2', 'Residential zone, R'], ['#f2d9b3', 'Commercial zone, C'], ['#e6d9ff', 'Industrial zone, I'], ['#8cd9bd', 'No development or special development zone'], ['#8cd980', 'Natural area, NA'], ['#4ce600', 'Green zone, G-Z, with pink lines'], ['#80cc00', 'Open space'], ['#e60000', 'Education'], ['#ff3300', 'Health'], ['#ffcc00', 'Housing'], ['#ff9999', 'Social amenity'], ['#cc6633', 'Public utility'], ['#999999', 'Transport'], ['#e69800', 'Planned road or widening, width in m'], ['transparent', 'Codes from R: reserved. From E: existing use, hatched'], ['transparent', 'Not an official copy of the DP sheet']];
