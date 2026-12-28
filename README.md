@@ -11,7 +11,7 @@ Please name "BIO·X, Ar. Anish, 2026" when you show or cite this work. See `CITA
 
 ## Data
 The data belongs to its owners and keeps its own terms. Many species records are for non-commercial use only.
-GBIF and its publishers (iNaturalist, eBird and others), Kew World Checklist of Vascular Plants, GRIIS India, IUCN Red List through GBIF, HOSTS (Natural History Museum), Global Biotic Interactions, Wikidata, Wikipedia and Wikimedia Commons (credit under each photo), xeno-canto (credit beside each sound), Copernicus DEM GLO-30, ESA WorldCover 2021, tree heights by Meta and World Resources Institute (CC BY 4.0), modified Copernicus Sentinel-2 data 2026, OpenLandMap-soildb, India Meteorological Department, Open-Meteo, OpenStreetMap contributors (ODbL).
+GBIF and its publishers (iNaturalist, eBird and others), Kew World Checklist of Vascular Plants, GRIIS India, IUCN Red List through GBIF, HOSTS (Natural History Museum), Global Biotic Interactions, Wikidata, Wikipedia and Wikimedia Commons (credit under each photo), xeno-canto (credit beside each sound), Copernicus DEM GLO-30, ESA WorldCover 2021, tree heights by Meta and World Resources Institute (CC BY 4.0), modified Copernicus Sentinel-2 data 2026, OpenLandMap-soildb, India Meteorological Department, Open-Meteo, OpenStreetMap contributors (ODbL), Google Open Buildings and Microsoft building footprints as combined by VIDA (ODbL).
 
 ## Run it on a computer
 `python -m http.server 8130` in this folder, then open http://localhost:8130. It needs the internet for the background map, photos and live bird records.

@@ -2,7 +2,7 @@
    (D, site, plot, radius, surface, painter…). Units are metres: x east, y up, z south. */
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=5.5';
+import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=5.6';
 
 const box = $('#view3d'), stage = $('#v3-stage'), note = $('#v3-note');
 // the satellite picture already shows real trees and roads, so the drawn ones start switched off there
@@ -67,14 +67,14 @@ function makeGround() {
 const guess = area => area < 60 ? 3.5 : area < 180 ? 7 : area < 500 ? 13 : 16;
 function makeBuildings() {
   model.foot = [];
-  const pos = [], nor = [], col = [], ix = [], k = kx(site.lat), ox = (72.76 - site.lon) * k, R2 = G.R * G.R; let n = 0, known = 0;
-  for (const [b, from] of buildings) for (let i = 0, oz = (site.lat - from) * KY; i < b.length;) {
+  const pos = [], nor = [], col = [], ix = [], k = kx(site.lat), R2 = G.R * G.R; let n = 0, known = 0;
+  for (const [b, bx, by] of buildings) for (let i = 0, ox = (bx - site.lon) * k, oz = (site.lat - by) * KY; i < b.length;) {
     const h0 = b[i] / 10, m = b[i + 1], s = i + 2; i = s + m * 2;
     const x0 = ox + b[s] * 5e-6 * k, z0 = oz - b[s + 1] * 5e-6 * KY; if (x0 * x0 + z0 * z0 > R2 * 1.02) continue;
     let pts = [], far = false, base = Infinity; for (let j = 0; j < m; j++) { const x = ox + b[s + j * 2] * 5e-6 * k, z = oz - b[s + j * 2 + 1] * 5e-6 * KY; if (x * x + z * z > R2) { far = true; break; } pts.push(new THREE.Vector2(x, z)); base = Math.min(base, G.at(x, z)); }
     if (far) continue;
     if (DESIGN.clear && plot) { const x = pts.reduce((s, p) => s + p.x, 0) / pts.length, z = pts.reduce((s, p) => s + p.y, 0) / pts.length; if (inRing(site.lat - z / KY, site.lon + x / k, plot.ring)) continue; }
-    let area = THREE.ShapeUtils.area(pts); if (area < 0) { pts.reverse(); area = -area; } if (area < 8) continue;
+    let area = THREE.ShapeUtils.area(pts); if (area < 0) { pts.reverse(); area = -area; } if (area < (G.R > 2500 && !h0 ? 60 : 8)) continue; // in the widest view, huts are too small to see and too many for a small computer
     const top = base + (h0 || guess(area)), c = h0 ? KNOWN : GUESS; n++; known += h0 > 0; model.foot.push([pts, top]);
     for (let j = 0; j < pts.length; j++) { const p = pts[j], q = pts[(j + 1) % pts.length], l = Math.hypot(q.x - p.x, q.y - p.y) || 1, nx = (q.y - p.y) / l, nz = -(q.x - p.x) / l, v = pos.length / 3; pos.push(p.x, base - 2, p.y, q.x, base - 2, q.y, q.x, top, q.y, p.x, top, p.y); for (let t = 0; t < 4; t++) { nor.push(nx, 0, nz); col.push(c.r, c.g, c.b); } ix.push(v, v + 2, v + 1, v, v + 3, v + 2); }
     const v = pos.length / 3; for (const p of pts) { pos.push(p.x, top, p.y); nor.push(0, 1, 0); col.push(c.r, c.g, c.b); }
@@ -562,7 +562,7 @@ function start() {
   $('#v3-tools').onclick = e => { const a = e.target.closest('[data-v3]')?.dataset.v3; if (a === 'home') home(); if (a === 'top') home(true); if (a === 'save') save(); };
   $('#v3-layers').onchange = e => { const k = e.target.value; SHOW[k] = e.target.checked; if (model[k + 'Mesh']) { model[k + 'Mesh'].visible = SHOW[k]; renderer.shadowMap.needsUpdate = true; } else paintGround(); draw(); };
 }
-const credit = () => 'Buildings and roads © OpenStreetMap' + (onPhoto() ? ` · Picture: ${SAT.by}` : ' · Land cover: Meta and WRI, Sentinel-2 2026, ESA');
+const credit = () => 'Buildings © OpenStreetMap, Google, Microsoft, by VIDA · Roads © OpenStreetMap' + (onPhoto() ? ` · Picture: ${SAT.by}` : ' · Land cover: Meta and WRI, Sentinel-2 2026, ESA');
 function picture3d() { // the view with its credits written underneath
   renderer.render(scene, camera); const c = renderer.domElement, o = document.createElement('canvas'), f = Math.max(13, Math.min(26, c.width / 85)), g = o.getContext('2d');
   o.width = c.width; o.height = c.height + Math.round(f * 2); g.fillStyle = '#FBFAF6'; g.fillRect(0, 0, o.width, o.height); g.drawImage(c, 0, 0); g.fillStyle = '#46453E'; g.font = `${f}px sans-serif`; g.fillText(`BIO·X draft · ${DESIGN.list.length ? 'Blue: proposed building, a sketch · ' : ''}${SUN.on ? (SUN.map ? 'Hours of sun, ' : 'Sun at ' + clock(SUN.h) + ', ') + '21 ' + MON[SUN.m] + ' · ' : ''}${WIND.res ? `Wind from the ${wayOf(windData[WIND.set].dir)}, ${WIND.set.replace('after ', 'October and November ')}, simplified simulation · ` : ''}${PLANTS.on && model.plants?.P?.length ? 'Suggested plants, fully grown, not reviewed · ' : ''}${credit()}`, f, c.height + f * 1.35, o.width - f * 2); return o;
@@ -572,7 +572,7 @@ function markBase() { document.querySelectorAll('#v3-base button').forEach(b => 
 function dress() { // the list, the note and what is visible, for the ground chosen
   SHOW = SETS[base]; markBase(); model.buildingsMesh.visible = SHOW.buildings; model.treesMesh.visible = SHOW.trees; fadeTrees(); renderer.shadowMap.needsUpdate = true;
   $('#v3-layers').innerHTML = Object.entries(NAMES).map(([k, v]) => `<label><input type="checkbox" value="${k}"${SHOW[k] ? ' checked' : ''}> ${v}</label>`).join('');
-  note.textContent = `${rlabel()} around the site · ground ${Math.round(G.lo)} to ${Math.round(G.hi)} m · ${onPhoto() ? 'picture may be some years old' : 'trees show tree cover, not each real tree'} · ${credit()}`;
+  note.textContent = `${rlabel()} around the site · ground ${Math.round(G.lo)} to ${Math.round(G.hi)} m · ${onPhoto() ? 'picture may be some years old' : 'trees show tree cover, not each real tree'}${G.R > 2500 ? ' · buildings under 60 sq m left out' : ''} · ${credit()}`;
 }
 const wait = (on, text = 'Building the 3D model…') => { $('.v3-wait').textContent = text; box.classList.toggle('busy', on); };
 async function setBase(to) {
@@ -585,7 +585,7 @@ async function build() {
   const key = wanted(); if (key === built || !site) return; built = key;
   wait(true); await new Promise(f => setTimeout(f, 40));
   if (!renderer) start();
-  [buildings] = await Promise.all([Promise.all(HALVES.filter(h => h[1] === 19.1 ? site.lat + radius / KY > 19.095 : site.lat - radius / KY < 19.105).map(async h => [await loadBuilt(h), h[1]])), loadRoads().catch(() => {})]); if (key !== built) return;
+  [buildings] = await Promise.all([loadBuilt(site.lon - radius / kx(site.lat), site.lat - radius / KY, site.lon + radius / kx(site.lat), site.lat + radius / KY), loadRoads().catch(() => {})]); if (key !== built) return;
   let lost = false; if (base === 'sat') { wait(true, 'Loading the satellite picture…'); lost = !await getPhoto(); if (key !== built) return; if (lost) base = 'map'; }
   let win = null; if (radius <= 2000) { win = (await sharpWindow(site.lat - radius * 1.05 / KY, site.lon - radius * 1.05 / kx(site.lat), site.lat + radius * 1.05 / KY, site.lon + radius * 1.05 / kx(site.lat)).catch(() => null)); if (key !== built) return; }
   wipe(); model.win = win; G = ground(radius); loadDesign(); $('#v3-draw').hidden = true; box.classList.remove('sketching');

@@ -101,11 +101,12 @@ async function sharpWindow(y0, x0, y1, x1) {
 }
 const inWindow = (q, lat, lon) => { const i = q ? cell(lat, lon, q.m) : -1; return i < 0 ? 0 : q.a[i]; };
 // building outlines sorted into small boxes, for drawing only those in view
-let boxes = null, boxesNow = null;
-const getBoxes = async () => boxes ??= Promise.all(HALVES.map(async h => [await loadBuilt(h), h[1]])).then(fs => {
-  const g = new Map(); for (const [b, from] of fs) for (let i = 0; i < b.length;) { const k = Math.floor(b[i + 2] / 600) + ':' + Math.floor((from - 18.86) * 1000 / 3 + b[i + 3] / 600); let q = g.get(k); if (!q) g.set(k, q = []); q.push([b, from, i]); i += 2 + b[i + 1] * 2; }
-  return boxesNow = g;
-}).catch(e => { boxes = null; throw e; });
+const boxes = new Map(), boxed = new Map();
+const getBoxes = (x0, y0, x1, y1) => loadBuilt(x0, y0, x1, y1).then(fs => {
+  for (const [b, bx, by] of fs) { if (boxed.has(b)) continue; boxed.set(b, 1);
+    for (let i = 0; i < b.length; i += 2 + b[i + 1] * 2) { const k = Math.floor((bx + b[i + 2] * 5e-6 - 72.76) / .003) + ':' + Math.floor((by + b[i + 3] * 5e-6 - 18.86) / .003), q = boxes.get(k); if (q) q.push([b, bx, by, i]); else boxes.set(k, [[b, bx, by, i]]); } }
+  return boxes;
+});
 const rgb = c => [parseInt(c.slice(1, 3), 16), parseInt(c.slice(3, 5), 16), parseInt(c.slice(5, 7), 16)];
 const CoverLayer = L.GridLayer.extend({createTile(at, done) {
   const cv = document.createElement('canvas'), S = cv.width = cv.height = 256, x = cv.getContext('2d'), z = at.z, n = 256 * 2 ** z;
@@ -122,13 +123,12 @@ const CoverLayer = L.GridLayer.extend({createTile(at, done) {
   if (z < 15) { paint(D.lc10, D.fine, LC); setTimeout(() => done(null, cv)); return cv; }
   const y0 = latOf(S), y1 = latOf(0), x0 = lonOf(0), x1 = lonOf(S), e = 2e-5, m = D.cover;
   if (x1 < m.x0 || x0 > m.x0 + m.w * m.dx || y0 > m.y1 || y1 < m.y1 - m.h * m.dy) { setTimeout(() => done(null, cv)); return cv; }
-  Promise.all([sharpWindow(y0 - e, x0 - e, y1 + e, x1 + e), z > 15 ? getBoxes().catch(() => null) : null]).then(([w, g]) => {
+  Promise.all([sharpWindow(y0 - e, x0 - e, y1 + e, x1 + e), z > 15 ? getBoxes(x0, y0, x1, y1).catch(() => null) : null]).then(([w, g]) => {
     paint(w.a, w.m, g ? {...FINE, 51: FINE[50]} : FINE);
     if (g) { // true building outlines
       const px = lon => (lon + 180) / 360 * n - at.x * 256, py = lat => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n - at.y * 256;
       x.fillStyle = FINE[51][1]; x.strokeStyle = '#fbfaf6'; x.lineWidth = z > 16 ? 1 : .4; x.beginPath();
-      for (let i = Math.floor((x0 - 72.76) / .003) - 1; i <= Math.floor((x1 - 72.76) / .003) + 1; i++) for (let j = Math.floor((y0 - 18.86) / .003) - 1; j <= Math.floor((y1 - 18.86) / .003) + 1; j++) for (const [b, from, o] of g.get(i + ':' + j) || []) {
-        for (let k = 0; k < b[o + 1]; k++) x[k ? 'lineTo' : 'moveTo'](px(72.76 + b[o + 2 + k * 2] * 5e-6), py(from + b[o + 3 + k * 2] * 5e-6)); x.closePath(); }
+      for (const [b, bx, by, o] of boxesIn(g, x0, y0, x1, y1)) { for (let k = 0; k < b[o + 1]; k++) x[k ? 'lineTo' : 'moveTo'](px(bx + b[o + 2 + k * 2] * 5e-6), py(by + b[o + 3 + k * 2] * 5e-6)); x.closePath(); }
       x.fill(); x.stroke();
     }
     done(null, cv);
@@ -247,17 +247,21 @@ function* boxesIn(g, x0, y0, x1, y1) { for (let i = Math.floor((x0 - 72.76) / .0
 const FigureLayer = L.GridLayer.extend({createTile(at, done) {
   const cv = document.createElement('canvas'), r = Math.min(2, window.devicePixelRatio || 1), S = 256, x = cv.getContext('2d'), n = S * 2 ** at.z; cv.width = cv.height = S * r; x.scale(r, r); x.fillStyle = '#fff'; x.fillRect(0, 0, S, S);
   const lonOf = px => (at.x * S + px) / n * 360 - 180, latOf = py => Math.atan(Math.sinh(Math.PI * (1 - 2 * (at.y * S + py) / n))) * 180 / Math.PI, px = lon => (lon + 180) / 360 * n - at.x * S, py = lat => (1 - Math.asinh(Math.tan(lat * Math.PI / 180)) / Math.PI) / 2 * n - at.y * S;
-  getBoxes().then(g => {
+  const x0 = lonOf(0), x1 = lonOf(S), y0 = latOf(S), y1 = latOf(0);
+  (at.z < 14 ? farBuilt().then(im => { // seen from far: a small picture made from the same outlines
+    const u = v => (v - 72.76) / .24 * im.width, v = q => (19.34 - q) / .48 * im.height; x.drawImage(im, u(x0), v(y1), u(x1) - u(x0), v(y0) - v(y1), 0, 0, S, S);
+  }) : getBoxes(x0, y0, x1, y1).then(g => {
     x.fillStyle = '#111';
-    for (const [b, from, o] of boxesIn(g, lonOf(0), latOf(S), lonOf(S), latOf(0))) { x.beginPath(); for (let k = 0; k < b[o + 1]; k++) x[k ? 'lineTo' : 'moveTo'](px(72.76 + b[o + 2 + k * 2] * 5e-6), py(from + b[o + 3 + k * 2] * 5e-6)); x.fill(); }
+    for (const [b, bx, by, o] of boxesIn(g, x0, y0, x1, y1)) { x.beginPath(); for (let k = 0; k < b[o + 1]; k++) x[k ? 'lineTo' : 'moveTo'](px(bx + b[o + 2 + k * 2] * 5e-6), py(by + b[o + 3 + k * 2] * 5e-6)); x.fill(); }
+  })).then(() => {
     done(null, cv);
   }).catch(e => { $('#msg').textContent = 'The building outlines could not be loaded. Switch the layer off and on to try again.'; delete live['Figure-ground']; done(e, cv); });
   return cv;
 }});
 // building outlines around the site, for the report map and its map file
 function builtNear() {
-  const h = VIEW(), a = h / kx(site.lat), b = h / KY, out = []; if (!boxesNow) return {features: out};
-  for (const [q, from, o] of boxesIn(boxesNow, site.lon - a, site.lat - b, site.lon + a, site.lat + b)) { const r = []; for (let k = 0; k < q[o + 1]; k++) r.push([+(72.76 + q[o + 2 + k * 2] * 5e-6).toFixed(6), +(from + q[o + 3 + k * 2] * 5e-6).toFixed(6)]); r.push(r[0]); out.push({type: 'Feature', properties: {height_m: q[o] ? q[o] / 10 : null}, geometry: {type: 'Polygon', coordinates: [r]}}); }
+  const h = VIEW(), a = h / kx(site.lat), b = h / KY, out = [];
+  for (const [q, bx, by, o] of boxesIn(boxes, site.lon - a, site.lat - b, site.lon + a, site.lat + b)) { const r = []; for (let k = 0; k < q[o + 1]; k++) r.push([+(bx + q[o + 2 + k * 2] * 5e-6).toFixed(6), +(by + q[o + 3 + k * 2] * 5e-6).toFixed(6)]); out.push({type: 'Feature', properties: {height_m: q[o] ? q[o] / 10 : null}, geometry: {type: 'Polygon', coordinates: ringsOf(r).map(l => [...l, l[0]])}}); }
   return {features: out};
 }
 const LAYERS = [
@@ -271,7 +275,7 @@ const LAYERS = [
   ['Ecology', 'Land cover', '#2f7d3b', () => new CoverLayer({opacity: .88, maxZoom: 19, zIndex: 3, attribution: 'Land cover: Meta and WRI, Sentinel-2 2026, ESA'}), () => [10, 95, 30, 60, 50, 80].map(k => [LC[k][1], LC[k][0]]).concat([51, 52, 50].map(k => [FINE[k][1], (k === 51 ? 'Zoomed in: ' : '') + FINE[k][0].toLowerCase()]), [['transparent', 'Right at about 3 of 4 places tested. Bare soil may show as paved']])],
   ['Ecology', 'Green corridors', '#c2410c', () => L.layerGroup([picture(patchColour, .6), L.geoJSON(D.links, {interactive: false, style: {color: '#fff', weight: 6, opacity: .8}}), L.geoJSON(D.links, {interactive: false, style: f => ({color: f.properties.main ? LINKS.main : LINKS.other, weight: f.properties.main ? 4 : 3})})]), () => [[PATCH.big, 'Green patch, 5 hectares or more'], [PATCH.small, 'Small green patch'], [LINKS.main, 'Main link, draft'], [LINKS.other, 'Other link, draft']]],
   ['Ecology', 'Forest reserves*', '#1e6b36', () => L.geoJSON(D.reserves, {interactive: false, style: f => ({color: isEsz(f) ? '#c77d0a' : '#1e6b36', weight: 2, dashArray: isEsz(f) ? '6 5' : null, fillOpacity: isEsz(f) ? .05 : .2})}), () => [['#1e6b36', 'National park or sanctuary'], ['#c77d0a', 'Eco-sensitive zone'], ['transparent', '* not official boundaries']]],
-  ['City', 'Figure-ground', '#111111', () => new FigureLayer({maxZoom: 19, zIndex: 4, attribution: 'Buildings © OpenStreetMap'}), () => FIGKEY],
+  ['City', 'Figure-ground', '#111111', () => new FigureLayer({maxZoom: 19, zIndex: 4, attribution: 'Buildings © OpenStreetMap, Google, Microsoft, by VIDA'}), () => FIGKEY],
   ['City', 'BMC wards', '#7a5bb0', () => L.geoJSON(D.wards, {interactive: false, style: {color: '#7a5bb0', weight: 2, fillOpacity: .03}, onEachFeature: (f, l) => l.bindTooltip(f.properties.ward, {permanent: true, direction: 'center', className: 'river-name'})}), () => [['#7a5bb0', 'Ward edge, not official']]],
   ['City', 'Road network', '#46453E', roadLayer, () => [...NET.slice(1, 3).map(q => [q[1], q[0]]), [NET[3][1], 'Street, when zoomed in'], [NET[4][1], 'Service lane, zoomed in more']]],
   ['City', 'DP 2034 sheet', '#e69800', () => new DpSheet(), () => DPKEY],
@@ -328,11 +332,27 @@ const SURFACE = {
   green: ['Grass and other open ground', '#b9c95e', .1, .6], bare: ['Bare ground', '#c9b48a', .2, .8], wet: ['Water and mangroves', '#3f86cf', 0, 0],
 };
 const ROADW = [0, 18, 12, 6.4, 4], builtFiles = {}; // rough road widths in metres, and building outlines
-const loadBuilt = h => builtFiles[h[0]] ??= zbin('buildings' + h[0], Uint16Array).catch(e => { delete builtFiles[h[0]]; throw e; });
+// outlines come in squares of 0.08 degrees; each building sits in the square of its south-west corner
+const BUILT = '0_0 0_1 0_2 0_3 0_4 0_5 1_0 1_1 1_2 1_3 1_4 1_5 2_1 2_2 2_3 2_4 2_5'.split(' ');
+const loadBuilt = (x0, y0, x1, y1) => Promise.all(BUILT.map(k => [k, ...k.split('_').map((v, i) => +((i ? 18.86 : 72.76) + v * .08).toFixed(2))]).filter(([, a, b]) => a <= x1 + .004 && a + .086 >= x0 && b <= y1 + .004 && b + .086 >= y0)
+  .map(async ([k, a, b]) => [await (builtFiles[k] ??= zbin('built/' + k, Uint8Array).then(unpacked).catch(e => { delete builtFiles[k]; throw e; })), a, b]));
+// undo the packing: low bytes then high bytes, each point as a step from the one before (see data/scripts/built_read.py)
+function unpacked(u) {
+  const n = u.length / 2, a = new Uint16Array(n); for (let i = 0; i < n; i++) a[i] = u[i] | u[n + i] << 8;
+  for (let i = 0, x = 0, y = 0; i < n;) { const e = i + 2 + a[i + 1] * 2, s = i + 2; a[s] += x; a[s + 1] += y; for (let j = s + 2; j < e; j++) a[j] += a[j - 2]; x = a[s]; y = a[s + 1]; i = e; }
+  return a;
+}
+const farBuilt = () => builtFiles.far ??= load('built/overview.png').then(r => r.blob()).then(createImageBitmap).catch(e => { delete builtFiles.far; throw e; });
+// a courtyard is joined to the outer edge by a double line; take the two rings apart again
+function ringsOf(r) {
+  const same = (a, b) => a[0] === b[0] && a[1] === b[1], holes = [];
+  for (let go = true; go;) { go = false; for (let i = 0; i < r.length && !go; i++) for (let j = i + 4; j < r.length; j++) if (same(r[i], r[j]) && same(r[i + 1], r[j - 1])) { holes.push(r.slice(i + 1, j - 1)); r = [...r.slice(0, i), ...r.slice(j)]; go = true; break; } }
+  return [r, ...holes];
+}
 async function plotWater() {
   const q = plot; if (!q || q.water) return;
   const xs = q.pts.map(a => a[1]), ys = q.pts.map(a => a[0]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), k = kx(y0), pad = 12;
-  const files = await Promise.all([...HALVES.filter(h => h[1] === 19.1 ? y1 > 19.095 : y0 < 19.105).map(async h => [await loadBuilt(h), h[1]]), loadRoads()]); files.pop();
+  const files = await Promise.all([loadBuilt(x0, y0, x1, y1), loadRoads()]).then(q => q[0]);
   const w = (x1 - x0) * k, h = (y1 - y0) * KY, s = Math.max(.5, Math.sqrt(w * h / 60000)), nx = Math.ceil(w / s), ny = Math.ceil(h / s), g = new Uint8Array(nx * ny); // 1 roof, 2 road
   const fill = (pts, v) => { // pts in squares; even-odd fill, row by row
     const lo = Math.max(0, Math.floor(Math.min(...pts.map(p => p[1])))), hi = Math.min(ny - 1, Math.ceil(Math.max(...pts.map(p => p[1]))));
@@ -345,10 +365,10 @@ async function plotWater() {
     const [ax, ay] = at(...a), [bx, by] = at(...b), d = Math.hypot(bx - ax, by - ay) || 1, ux = (bx - ax) / d * half, uy = (by - ay) / d * half;
     fill([[ax - uy - ux, ay + ux - uy], [bx - uy + ux, by + ux + uy], [bx + uy + ux, by - ux + uy], [ax + uy - ux, ay - ux - uy]], 2);
   } });
-  for (const [b, from] of files) for (let i = 0; i < b.length;) {
+  for (const [b, bx, by] of files) for (let i = 0; i < b.length;) {
     const m = b[i + 1], t = i + 2; i = t + m * 2; let far = true; const pts = [];
-    if (Math.abs(72.76 + b[t] * 5e-6 - (x0 + x1) / 2) * k > w / 2 + 600 || Math.abs(from + b[t + 1] * 5e-6 - (y0 + y1) / 2) * KY > h / 2 + 600) continue;
-    for (let j = 0; j < m; j++) { const p = at(72.76 + b[t + j * 2] * 5e-6, from + b[t + j * 2 + 1] * 5e-6); pts.push(p); if (p[0] > -600 / s && p[1] > -600 / s) far = false; }
+    if (Math.abs(bx + b[t] * 5e-6 - (x0 + x1) / 2) * k > w / 2 + 600 || Math.abs(by + b[t + 1] * 5e-6 - (y0 + y1) / 2) * KY > h / 2 + 600) continue;
+    for (let j = 0; j < m; j++) { const p = at(bx + b[t + j * 2] * 5e-6, by + b[t + j * 2 + 1] * 5e-6); pts.push(p); if (p[0] > -600 / s && p[1] > -600 / s) far = false; }
     if (!far) fill(pts, 1);
   }
   const n = {roof: 0, paved: 0, tree: 0, green: 0, bare: 0, wet: 0}; let all = 0;
@@ -366,7 +386,7 @@ function runoff(n, hard) { // hard: as if all open ground were paved
   let lo = 0, hi = 0; for (const k in SURFACE) { const q = hard && ['tree', 'green', 'bare'].includes(k) ? SURFACE.paved : SURFACE[k]; lo += litres(n[k], rainYear, q[2]); hi += litres(n[k], rainYear, q[3]); } return [lo, hi];
 }
 const roofWords = a => a >= 1 ? `<b>${span(litres(a, rainYear, .8), litres(a, rainYear, .9))} cubic metres</b> a year from ${tidy(a)} sq m of roof.${a <= 2500 ? ` A 10,000 litre tank fills after about ${Math.round(10000 / (a * .8))} mm of rain on it.` : ''}` : 'Type a roof area to see what it could collect.';
-const WATERNOTE = 'A rough estimate from average rain and published runoff shares, not checked on any site. 1 cubic metre is 1,000 litres. Soil soaked by days of heavy rain sheds more than this. Do not size drains with it, because drains depend on the hardest hour of rain. Buildings missing from OpenStreetMap count as paved or open ground.';
+const WATERNOTE = 'A rough estimate from average rain and published runoff shares, not checked on any site. 1 cubic metre is 1,000 litres. Soil soaked by days of heavy rain sheds more than this. Do not size drains with it, because drains depend on the hardest hour of rain. Buildings missing from the map count as paved or open ground.';
 function waterTable(n) {
   const l = Object.entries(SURFACE).filter(([k]) => n[k] >= plot.m2 * .005), land = plot.m2 - n.wet, [a, b] = runoff(n), [c, d] = runoff(n, true), open = n.tree + n.green + n.bare;
   if (land < plot.m2 * .05) return '<p>This plot is almost all water or mangroves, so no runoff is worked out.</p>';
@@ -1164,12 +1184,12 @@ async function openCard(s, n) {
   if (live() && $('#cat-wiki')) $('#cat-wiki').innerHTML = text;
 }
 function about() {
-  openModal('About BIO·X', `<div class="about"><p class="soft">Version 5.5, 28 December 2026. This version has 14 map layers, including Satellite view and DP 2034 sheet. If you see fewer, ask for the new link.</p>
+  openModal('About BIO·X', `<div class="about"><p class="soft">Version 5.6, 28 December 2026. This version has 14 map layers, including Satellite view and DP 2034 sheet. If you see fewer, ask for the new link.</p>
     <h3>Goal</h3><p>Help retain and preserve the local ecosystem. Every layer is here because it explains which species can live on a site and how a design can protect them.</p>
-    <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from tree heights and 2026 satellite pictures, streams and watersheds calculated from terrain.</li><li>Land cover: we compared 360 random places with satellite pictures. The map was right at about 3 of 4. Bare soil may show as paved.</li><li>Buildings: many are missing from the open map. Only about 3 in 10 places that we saw as buildings lie inside a mapped outline, so roof areas, 3D views and CAD drawings are incomplete.</li><li>Rain collection and runoff use published shares for roofs, paving and soil. They are rough and not checked on any site.</li></ul>
+    <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from tree heights and 2026 satellite pictures, streams and watersheds calculated from terrain.</li><li>Land cover: we compared 360 random places with satellite pictures. The map was right at about 3 of 4. Bare soil may show as paved.</li><li>Buildings: 7.4 lakh outlines. Of 236 built-up places we checked, half lie inside an outline and about 3 in 4 are within 4 m of one, so some buildings are still missing. Most outlines were traced by computer from satellite pictures and can be a few metres off. New buildings may be absent. Nearly all heights in 3D are estimates.</li><li>Rain collection and runoff use published shares for roofs, paving and soil. They are rough and not checked on any site.</li></ul>
     <h3>Please keep in mind</h3><ul><li>No record does not mean a species is absent.</li><li>Ward edges come from OpenStreetMap and are not official.</li>${document.documentElement.dataset.wind === 'off' ? '' : '<li>Wind paths are a simplified simulation, using NASA POWER wind for 2021 to 2025.</li>'}${DP.off ? '' : '<li>Planning details are read live from the map service of BMC’s DP 2034 page. They are not a DP remark. Get the official remark before you design.</li>'}<li>Locations of threatened species are hidden to protect them.</li><li>Forest reserve boundaries come from OpenStreetMap and are not official.</li><li>Seasons come from dated sightings and volunteer flowering notes. They do not show breeding.</li><li>Slope and aspect are unreliable inside the built-up city.</li><li>Native status, planting ideas and protection advice need review by a botanist or ecologist.</li><li>Soil is a rough estimate from a worldwide model, and does not cover the south of the city yet. Aquifers are not available yet.</li><li>Rain is from the nearer of the Santacruz and Colaba weather stations. The app does not predict flooding.</li><li>Green corridors are draft links. The exact routes are not proven.</li></ul>
     <h3>Who made it</h3><p>Concept and design by Ar. Anish. BIO·X, Mumbai pilot, first draft, 2026. Please name BIO·X and the maker when you show or cite it.</p>
-    <h3>Sources</h3><p class="soft">GBIF.org · Kew World Checklist of Vascular Plants · GRIIS India · IUCN Red List via GBIF · HOSTS, Natural History Museum London · Global Biotic Interactions (GloBI) · Wikidata and Wikipedia · Copernicus DEM · ESA WorldCover 2021 · Copernicus Sentinel-2 2026 · Meta and World Resources Institute tree heights · OpenLandMap-soildb · India Meteorological Department · ${HAS_SAT ? 'Esri World Imagery · ' : ''} OpenStreetMap contributors. The full list is in the project's references document.</p>
+    <h3>Sources</h3><p class="soft">GBIF.org · Kew World Checklist of Vascular Plants · GRIIS India · IUCN Red List via GBIF · HOSTS, Natural History Museum London · Global Biotic Interactions (GloBI) · Wikidata and Wikipedia · Copernicus DEM · ESA WorldCover 2021 · Copernicus Sentinel-2 2026 · Meta and World Resources Institute tree heights · OpenLandMap-soildb · India Meteorological Department · ${HAS_SAT ? 'Esri World Imagery · ' : ''} OpenStreetMap contributors · Google and Microsoft building outlines, combined by VIDA. The full list is in the project's references document.</p>
     <p class="soft">Most precisely located species records are licensed for non-commercial use only.</p></div>`);
 }
 
@@ -1296,7 +1316,7 @@ const SHEETS = [
   {id: 'hill', n: 'Hill shading', src: 'Calculated from ' + DEM + ', drawn smooth', grid: 'hillshade', about: 'shade value 0 to 255', paint: P => P.shade(1), key: () => []},
   {id: 'reserve', n: 'Forest reserves', src: OSM + '. Not an official boundary', vec: () => D.reserves, paint: P => { const r = D.reserves.features; P.fill(r.filter(f => !isEsz(f)), '#1e6b36', .3); P.each(r.filter(f => !isEsz(f)), '#1e6b36', 5); P.each(r.filter(isEsz), '#c77d0a', 5, [14, 10]); }, key: () => [['#1e6b36', 'National park or sanctuary'], ['#c77d0a', 'Eco-sensitive zone']]},
   {id: 'roads', n: 'Road network', src: OSM, vec: netGeo, paint: P => { if (D.net) for (const c of [4, 3]) D.net[c].forEach(l => P.line(l, NET[c][1], c === 3 ? 2.2 : 1.3)); P.each(D.roads.features, f => f.properties.class === 'Highway' ? '#A5321C' : '#46453E', f => f.properties.class === 'Highway' ? 7 : 4); }, key: () => NET.slice(1).map(q => [q[1], q[0]])},
-  {id: 'figure', n: 'Figure-ground', src: OSM + '. Many buildings are missing', vec: builtNear, white: true, paint: P => P.fill(builtNear().features, '#111111', 1), key: () => FIGKEY},
+  {id: 'figure', n: 'Figure-ground', src: '© OpenStreetMap contributors, Google and Microsoft, combined by VIDA, ODbL', vec: builtNear, white: true, paint: P => P.fill(builtNear().features, '#111111', 1), key: () => FIGKEY},
   {id: 'records', n: 'Species records', src: 'GBIF. Threatened species are left out', paint: P => { for (const r of D.records) { const s = D.species[r[0]], g = s.g; P.dot(r[2], r[1], 7, g === 'Plants' ? '#1b7837' : g === 'Insects' ? '#7b3294' : '#b35806'); } }, key: () => [['#1b7837', 'Plant'], ['#7b3294', 'Insect'], ['#b35806', 'Other animal']]},
 ];
 const chosen = new Set(HAS_SAT ? ['sat', 'land', 'links', 'height'] : ['land', 'links', 'height']);
@@ -1530,7 +1550,7 @@ function fullReport(R) {
   for (let i = 0; i < maps.length; i += 4) P.push(`<h2>6 · Map sheets${maps.length > 4 ? ` (${i / 4 + 1} of ${Math.ceil(maps.length / 4)})` : ''}</h2><div class="maps">${maps.slice(i, i + 4).map(l => { const key = l.key(); return F(`${esc(l.n)}. ${l.vec && !JSON.parse(geojson(l)).features.length ? (l.id === 'links' ? '<b>No links needed or found here.</b> ' : '<b>Nothing mapped here.</b> ') : ''}Source: ${esc(l.src)}.`, `<img src="${sheet(l, 1000).toDataURL('image/png')}" alt="${esc(l.n)} map"><div class="key">${key.map(k => `<span><span class="sw" style="background:${k[0]}"></span>${esc(k[1])}</span>`).join('')}</div>`); }).join('')}</div>`);
   P.push(`<h2>${maps.length ? 7 : 6} · Methods and limits</h2><div class="r-two r-even"><div><h3>How this was made</h3><p>Heights and slope are read from map squares about 30 m wide, and land cover from squares about 1.8 m wide for a drawn plot, 10 m for the circle. In a test on 360 places the land cover was right at about 3 of 4. Bare soil may show as paved. Height, slope and aspect maps are drawn smooth between the squares, which adds no real detail. Slope, streams and watersheds are calculated from the height map. Distances are straight lines from the ${plot ? 'plot edge' : 'site'}.</p><p>Species are those recorded within ${rlabel()}. Plant, insect and other animal records are accurate to 250 m or better. Bird counts come live from GBIF and include less precise records.</p><p>A month counts as in season when it reaches a quarter of the species' busiest month, corrected for how much people recorded.</p><p>Expected birds come from ${D.expected.places.length} surveyed places within 10 km, weighted by how similar their land is to this site. In a test on places it had not seen, birds called likely were recorded there about 9 times in 10. Expected plants follow habitat rules and could not be tested.</p><p>Green corridors join tree and mangrove patches of 5 hectares or more, along the ground forest birds crossed most readily in Shimazaki et al. 2016. Links longer than 1 km are left out.</p></div>
     <div><h3>What it cannot tell you</h3><ul class="r-list"><li>No record does not mean a species is absent. Busy trails are recorded far more than private land.</li><li>No result has been checked on site, or by an ecologist or botanist.</li><li>The ranking of what matters most is a draft judgement.</li>${c.soil && c.lc !== 80 ? `<li>Soil is a rough estimate. ${SOILNOTE(c.lc)}</li>` : ''}<li>Green corridors are draft links. City places near large forest had more forest birds, but the exact routes are not proven.</li><li>Flood risk is not known. Height above a stream did not predict known flooding spots in our test. Ask the municipal corporation for flood history and the official flood line.</li><li>Rain is from the Santacruz station, ${stationText()}. Rain differs across the city.</li><li>Groundwater and breeding months are missing.</li><li>Reserve and eco-sensitive boundaries are not official. Confirm them with the authorities.</li></ul></div></div>
-    <h3>Data sources</h3><table><tr><th>Data</th><th>Source</th><th>Terms</th></tr>${[['Species records', 'GBIF.org, with iNaturalist, eBird and others', 'Mostly non-commercial'], ['Height', 'Copernicus DEM GLO-30', 'Free with credit'], ['Land cover', 'BIO·X, from Meta and WRI tree heights, Sentinel-2 (March and November 2026), OpenStreetMap and ESA WorldCover 2021', 'CC BY 4.0, ODbL; contains modified Copernicus Sentinel data 2026'], ['Soil estimate', 'OpenLandMap-soildb, 0 to 30 cm, 2020 to 2022', 'CC BY 4.0'], ['Rain', `India Meteorological Department, ${station.n}, 1991 to 2020, as listed on Wikipedia`, 'Check IMD terms'], ['Runoff shares', 'Rainwater Harvesting Trainers\' Manual, Karnataka (KUIDFC); Raghunath, 1995', 'Cited'], ...(chosen.has('sat') ? [...(HAS_SAT ? [['Satellite picture', 'Esri World Imagery. © Esri and its licensors', 'Esri terms, with credit']] : [])] : []), ['Roads, water, reserves', '© OpenStreetMap contributors', 'ODbL'], ...(plot && !DP.off ? [['Planning details and FSI', 'BMC DP 2034 map service, read live; DCPR 2034, Table 12', 'Ask BMC for reuse']] : []), ['Native status', 'Kew WCVP and GRIIS India', 'CC BY'], ['Threat status', 'IUCN Red List through GBIF', 'Check IUCN terms'], ['Butterfly food plants', 'HOSTS, Natural History Museum', 'CC0'], ['Birds feeding on plants', 'GloBI, including Fricke and Svenning 2020; Tadoba palash survey 2025; Guchhait et al. 2023', 'Check each study'], ['Bee plants', 'GloBI; Waykar et al. 2014 and Waykar and Baviskar 2015, Maharashtra', 'Check each study'], ['Plant details', 'Useful Tropical Plants', 'CC BY-NC-SA 3.0'], ['Photos', 'Wikimedia Commons', 'Shown under each photo']].map(r => `<tr>${r.map(t => `<td>${t}</td>`).join('')}</tr>`).join('')}</table>`);
+    <h3>Data sources</h3><table><tr><th>Data</th><th>Source</th><th>Terms</th></tr>${[['Species records', 'GBIF.org, with iNaturalist, eBird and others', 'Mostly non-commercial'], ['Height', 'Copernicus DEM GLO-30', 'Free with credit'], ['Land cover', 'BIO·X, from Meta and WRI tree heights, Sentinel-2 (March and November 2026), OpenStreetMap and ESA WorldCover 2021', 'CC BY 4.0, ODbL; contains modified Copernicus Sentinel data 2026'], ['Soil estimate', 'OpenLandMap-soildb, 0 to 30 cm, 2020 to 2022', 'CC BY 4.0'], ['Rain', `India Meteorological Department, ${station.n}, 1991 to 2020, as listed on Wikipedia`, 'Check IMD terms'], ['Runoff shares', 'Rainwater Harvesting Trainers\' Manual, Karnataka (KUIDFC); Raghunath, 1995', 'Cited'], ...(chosen.has('sat') ? [...(HAS_SAT ? [['Satellite picture', 'Esri World Imagery. © Esri and its licensors', 'Esri terms, with credit']] : [])] : []), ['Building outlines', '© OpenStreetMap contributors, Google Open Buildings and Microsoft, combined by VIDA', 'ODbL'], ['Roads, water, reserves', '© OpenStreetMap contributors', 'ODbL'], ...(plot && !DP.off ? [['Planning details and FSI', 'BMC DP 2034 map service, read live; DCPR 2034, Table 12', 'Ask BMC for reuse']] : []), ['Native status', 'Kew WCVP and GRIIS India', 'CC BY'], ['Threat status', 'IUCN Red List through GBIF', 'Check IUCN terms'], ['Butterfly food plants', 'HOSTS, Natural History Museum', 'CC0'], ['Birds feeding on plants', 'GloBI, including Fricke and Svenning 2020; Tadoba palash survey 2025; Guchhait et al. 2023', 'Check each study'], ['Bee plants', 'GloBI; Waykar et al. 2014 and Waykar and Baviskar 2015, Maharashtra', 'Check each study'], ['Plant details', 'Useful Tropical Plants', 'CC BY-NC-SA 3.0'], ['Photos', 'Wikimedia Commons', 'Shown under each photo']].map(r => `<tr>${r.map(t => `<td>${t}</td>`).join('')}</tr>`).join('')}</table>`);
   return P.map((b, i) => `<article class="r-page full"><header class="r-head"><div><b class="r-logo">BIO·X</b><span>Ecological site report</span></div><div class="r-right">${i ? esc(title) : R.date + (R.by ? '<br>Prepared by ' + esc(R.by) : '')}</div></header>${b}<footer class="r-foot r-pg"><span>First look only, not a survey. Not reviewed by an expert.</span><span>${i + 1} / ${P.length}</span></footer></article>`).join('');
 }
 function summaryReport(R) {
@@ -1572,7 +1592,7 @@ async function openReport() {
   wait('Waiting for bird records, up to a minute.');
   while (birds.state === 'load' && !stale()) await new Promise(f => setTimeout(f, 300));
   if (stale()) return;
-  wait('Getting species photos and the satellite picture.'); await Promise.all([loadSatellite(), getBoxes().catch(() => {}), loadRoads().catch(() => {}), plotWater().catch(() => {}), plot && !DP.off ? dpGet().catch(() => {}) : null, sharpReport(me)]); if (stale()) return; sheetCache = new Map();
+  wait('Getting species photos and the satellite picture.'); await Promise.all([loadSatellite(), getBoxes(site.lon - VIEW() / kx(site.lat), site.lat - VIEW() / KY, site.lon + VIEW() / kx(site.lat), site.lat + VIEW() / KY).catch(() => {}), loadRoads().catch(() => {}), plotWater().catch(() => {}), plot && !DP.off ? dpGet().catch(() => {}) : null, sharpReport(me)]); if (stale()) return; sheetCache = new Map();
   const R = reportData(); drawReport();
   await getPhotos([...birds.list.slice(0, 40), ...R.native, ...found.Insects.slice(0, 20), ...found.Animals.slice(0, 15), ...R.used, ...R.exp.bird.slice(0, 12), ...R.exp.plants.slice(0, 12)].map(x => x.s));
   if (stale()) return;
@@ -1689,7 +1709,7 @@ document.querySelectorAll('.view-toggle .view-btn').forEach(b => b.onclick = asy
   if (to3d && !site) { $('#view-toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#view-toast').classList.remove('show'), 3200); return; }
   document.querySelectorAll('.view-toggle .view-btn').forEach(q => { q.classList.toggle('active', q === b); q.setAttribute('aria-pressed', q === b); });
   $('.map-wrap').classList.toggle('in-3d', to3d);
-  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=5.5'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
+  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=5.6'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
   else { view3d?.hide(); $('#view3d').hidden = true; map.invalidateSize(); }
 });
 document.querySelectorAll('[data-nav]').forEach(a => a.onclick = e => {
