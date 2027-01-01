@@ -12,7 +12,8 @@ const GROUPS = ['Plants', 'Birds', 'Insects', 'Animals'];
 const ANIMAL_COLOUR = {Mammals: '#8c510a', Reptiles: '#01665e', Amphibians: '#2166ac'};
 // Recorded here and widely reported as invasive in India. Draft: needs botanist review.
 const INVASIVE = new Set(['Lantana camara', 'Chromolaena odorata', 'Leucaena leucocephala', 'Prosopis juliflora', 'Mesosphaerum suaveolens', 'Ageratum conyzoides', 'Ipomoea carnea', 'Sphagneticola trilobata', 'Antigonon leptopus', 'Synedrella nodiflora', 'Tridax procumbens', 'Argemone mexicana', 'Acacia auriculiformis', 'Ipomoea hederifolia', 'Gliricidia sepium', 'Spathodea campanulata', 'Passiflora foetida', 'Mimosa pudica', 'Cascabela thevetia', 'Cestrum nocturnum']);
-const SENSITIVE = ['Chlorophytum borivilianum', 'Dipcadi saxorum', 'Curcuma pseudomontana', 'Hydnocarpus pentandrus', 'Erinocarpus nimmonii', 'Panthera pardus', 'Rusa unicolor', 'Macaca radiata'];
+// every threatened species of the area, most threatened first. Never shown at a place
+const LEVEL = ['Critically endangered', 'Endangered', 'Vulnerable'], threatened = () => D.species.filter(s => s.x).sort((a, b) => LEVEL.indexOf(a.t) - LEVEL.indexOf(b.t));
 
 const D = {};
 let radius = 1000, site = null, tab = 'Plants', birds = {state: 'none', list: []}, req = null, found = null, showAll = false, shown = [];
@@ -533,7 +534,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawing) p
 function choose(lat, lon, keepPlot) {
   $('#msg').textContent = ''; if (!keepPlot) $('#place-note').textContent = '';
   if (cell(lat, lon) < 0) {
-    $('#msg').textContent = 'That place is outside the Mumbai study area. Choose a point inside the dotted line.';
+    $('#msg').textContent = 'That place is outside the Mumbai study area. Choose a point inside the dashed outline on the map.';
     return false;
   }
   site = {lat, lon}; showAll = false;
@@ -553,18 +554,20 @@ function choose(lat, lon, keepPlot) {
   history.replaceState(null, '', plot ? `#plot=${plot.pts.map(q => q.map(v => v.toFixed(6)).join(',')).join(';')}&r=${radius}` : `#at=${lat.toFixed(5)},${lon.toFixed(5)}&r=${radius}`);
   return true;
 }
+const birdMemory = new Map(); // places already asked about
 async function loadBirds() {
   req?.abort();
   const me = req = new AbortController();
   birds = {state: 'load', list: []};
-  const limit = setTimeout(() => me.abort(), 60000);
+  const limit = setTimeout(() => me.abort(), 60000), key = [site.lat.toFixed(5), site.lon.toFixed(5), radius].join();
   try {
+    if (birdMemory.has(key)) birds = {state: 'ok', list: birdMemory.get(key)}; else {
     const q = new URLSearchParams({geoDistance: `${site.lat.toFixed(5)},${site.lon.toFixed(5)},${radius / 1000}km`, classKey: 212, limit: 0, facet: 'speciesKey', facetLimit: 1000});
-    const r = await fetch('https://api.gbif.org/v1/occurrence/search?' + q, {signal: me.signal});
-    if (!r.ok) throw Error(r.status);
+    const ask = () => fetch('https://api.gbif.org/v1/occurrence/search?' + q, {signal: me.signal}).then(r => { if (!r.ok) throw Error(r.status); return r; });
+    let r; for (const pause of [0, 2000, 6000]) { if (pause) await new Promise(f => setTimeout(f, pause)); if (me !== req) return; try { r = await ask(); break; } catch (e) { if (me.signal.aborted || pause === 6000) throw e; } }
     const c = (await r.json()).facets[0]?.counts || [];
     if (me !== req) return;
-    birds = {state: 'ok', list: c.filter(x => D.byKey.has(x.name)).map(x => ({s: D.byKey.get(x.name), n: x.count}))};
+    birds = {state: 'ok', list: c.map(x => ({s: D.byKey.get(x.name), n: x.count})).filter(x => x.s && !x.s.x)}; birdMemory.set(key, birds.list); }
   } catch (e) {
     if (me !== req) return;
     birds = {state: 'fail', list: []};
@@ -764,7 +767,7 @@ function render() {
   const c = conditions(), water = c.lc === 80;
   const edge = !inRing(site.lat, site.lon, D.area) || segDist(site.lat, site.lon, D.area) < radius;
   const noisy = c.lc === 50 ? ', unreliable because of buildings' : '';
-  const sens = SENSITIVE.map(n => D.byName.get(n)).filter(Boolean);
+  const sens = threatened();
   const all = protect(c), top = all.slice(0, 3), rest = all.slice(3);
   $('#out').innerHTML = `
   ${water && !plot ? '<section><p class="caution"><b>This point is in water.</b> Choose a point on land for advice about a building site.</p></section>' : ''}<section><h2>What matters most</h2>
@@ -781,7 +784,7 @@ function render() {
     ${row('Forest reserve', c.res.p ? `${esc(c.res.p.name)}, ${far(c.res.d)}` : 'None mapped')}
     <details class="more-of"><summary>Soil, watershed, roads and more</summary>
     ${row('Faces', water || c.asp > 8 ? 'Not applicable' : AS[c.asp][0] + (c.asp ? noisy : ''))}
-    ${row('Watershed', c.ws ? `${esc(c.ws.name)}, ${c.ws.km2} sq km` : 'Outside the four mapped')}
+    ${row('Watershed', c.ws ? `${esc(c.ws.name)}, ${c.ws.km2} sq km` : 'Outside the five mapped')}
     ${row('Named river', c.river.p ? `${esc(c.river.p.name)}, ${far(c.river.d)}` : 'None mapped')}
     ${row('Main road', far(c.main.d))}
     ${row('Highway', far(c.hw.d))}
@@ -848,39 +851,41 @@ const WIKI = 'https://en.wikipedia.org/wiki/';
 const okSrc = u => /^https:\/\/(upload|thumb)\.wikimedia\.org\//.test(u || '');
 const titleOf = s => s && s.w && s.w.startsWith(WIKI) ? decodeURIComponent(s.w.slice(WIKI.length)).replace(/_/g, ' ') : s && D.photos?.[s.n] ? s.n : null; // a species without a Wikipedia page can still have a hand-picked photo
 const plain = h => new DOMParser().parseFromString(h || '', 'text/html').body.textContent.replace(/\s+/g, ' ').trim();
+// each photo is asked for once. If the internet fails, it is asked for again the next time it is needed
+const photoJobs = new Map();
 async function getPhotos(items) {
-  const all = [...new Set(items.map(titleOf).filter(t => t && !PHOTO.has(t)))], own = all.filter(t => D.photos[t]), want = all.filter(t => !(t in D.photos));
-  all.filter(t => D.photos[t] === '').forEach(t => PHOTO.set(t, null)); // only a drawing exists
+  const all = [...new Set(items.map(titleOf).filter(Boolean))], fresh = all.filter(t => !PHOTO.has(t) && !photoJobs.has(t));
+  if (fresh.length) { const job = fetchPhotos(fresh).finally(() => fresh.forEach(t => photoJobs.delete(t))); fresh.forEach(t => photoJobs.set(t, job)); }
+  await Promise.all([...new Set(all.map(t => photoJobs.get(t)).filter(Boolean))]);
+}
+const wikiAsk = (host, q) => fetch(`https://${host}/w/api.php?` + new URLSearchParams({action: 'query', format: 'json', origin: '*', ...q})).then(r => { if (!r.ok) throw Error(r.status); return r.json(); }).then(d => d.query || {});
+async function fetchPhotos(all) {
+  const own = all.filter(t => D.photos[t]), want = all.filter(t => !(t in D.photos)), settle = l => l.forEach(t => { if (!PHOTO.has(t)) PHOTO.set(t, null); });
+  settle(all.filter(t => D.photos[t] === '')); // only a drawing exists
   // hand-picked photos, where Wikipedia shows a drawing or nothing
   for (let i = 0; i < own.length; i += 50) {
-    const part = own.slice(i, i + 50), by = new Map(part.map(t => ['File:' + D.photos[t], t])); part.forEach(t => PHOTO.set(t, null));
+    const part = own.slice(i, i + 50), by = new Map(part.map(t => ['File:' + D.photos[t], t]));
     try {
-      const m = (await fetch('https://commons.wikimedia.org/w/api.php?' + new URLSearchParams({action: 'query', format: 'json', origin: '*', prop: 'imageinfo', iiprop: 'url|extmetadata', iiurlwidth: 600, iiextmetadatafilter: 'Artist|LicenseShortName', titles: [...by.keys()].join('|')})).then(x => x.json())).query || {};
+      const m = await wikiAsk('commons.wikimedia.org', {prop: 'imageinfo', iiprop: 'url|extmetadata', iiurlwidth: 600, iiextmetadatafilter: 'Artist|LicenseShortName', titles: [...by.keys()].join('|')});
       for (const pg of Object.values(m.pages || {})) { const q = pg.imageinfo?.[0], t = by.get(pg.title); if (t && okSrc(q?.thumburl)) PHOTO.set(t, {src: q.thumburl, file: D.photos[t], by: plain(q.extmetadata?.Artist?.value).slice(0, 80), lic: plain(q.extmetadata?.LicenseShortName?.value)}); }
+      settle(part);
     } catch (e) { /* photos are optional */ }
   }
   for (let i = 0; i < want.length; i += 50) {
     const part = want.slice(i, i + 50);
-    part.forEach(t => PHOTO.set(t, null));
     try {
-      const q = new URLSearchParams({action: 'query', format: 'json', origin: '*', prop: 'pageimages', piprop: 'thumbnail|name', pithumbsize: 600, redirects: 1, titles: part.join('|')});
-      const d = (await fetch('https://en.wikipedia.org/w/api.php?' + q).then(x => x.json())).query || {};
-      const alias = new Map([...(d.normalized || []), ...(d.redirects || [])].map(x => [x.to, x.from]));
-      const orig = t => { let k = t; while (alias.has(k)) k = alias.get(k); return k; };
-      const files = new Map();
+      const d = await wikiAsk('en.wikipedia.org', {prop: 'pageimages', piprop: 'thumbnail|name', pithumbsize: 600, pilimit: 50, redirects: 1, titles: part.join('|')});
+      const to = new Map([...(d.normalized || []), ...(d.redirects || [])].map(x => [x.from, x.to])), end = t => { for (let k = 0; to.has(t) && k < 5; k++) t = to.get(t); return t; };
+      const files = new Map(), got = new Map();
       for (const pg of Object.values(d.pages || {})) {
         if (!pg.pageimage || !okSrc(pg.thumbnail?.source)) continue;
-        PHOTO.set(orig(pg.title), {src: pg.thumbnail.source, file: pg.pageimage, by: '', lic: ''});
-        files.set('File:' + pg.pageimage.replace(/_/g, ' '), orig(pg.title));
+        for (const t of part.filter(q => end(q) === pg.title)) { const ph = {src: pg.thumbnail.source, file: pg.pageimage, by: '', lic: ''}, f = 'File:' + pg.pageimage.replace(/_/g, ' '); got.set(t, ph); files.set(f, [...(files.get(f) || []), ph]); }
       }
-      if (!files.size) continue;
-      const c = new URLSearchParams({action: 'query', format: 'json', origin: '*', prop: 'imageinfo', iiprop: 'extmetadata', iiextmetadatafilter: 'Artist|LicenseShortName', titles: [...files.keys()].join('|')});
-      const m = (await fetch('https://commons.wikimedia.org/w/api.php?' + c).then(x => x.json())).query || {};
-      const malias = new Map((m.normalized || []).map(x => [x.to, x.from]));
-      for (const pg of Object.values(m.pages || {})) {
-        const t = files.get(pg.title) || files.get(malias.get(pg.title)), e = pg.imageinfo?.[0]?.extmetadata, ph = PHOTO.get(t);
-        if (ph && e) { ph.by = plain(e.Artist?.value).replace(/\s*\d{1,2}:\d{2}, .*\(UTC\)$/, '').slice(0, 80); ph.lic = plain(e.LicenseShortName?.value); }
+      if (files.size) {
+        const m = await wikiAsk('commons.wikimedia.org', {prop: 'imageinfo', iiprop: 'extmetadata', iiextmetadatafilter: 'Artist|LicenseShortName', titles: [...files.keys()].join('|')}), from = new Map((m.normalized || []).map(x => [x.to, x.from]));
+        for (const pg of Object.values(m.pages || {})) { const e = pg.imageinfo?.[0]?.extmetadata; if (e) for (const ph of files.get(pg.title) || files.get(from.get(pg.title)) || []) { ph.by = plain(e.Artist?.value).replace(/\s*\d{1,2}:\d{2}, .*\(UTC\)$/, '').slice(0, 80); ph.lic = plain(e.LicenseShortName?.value); } }
       }
+      got.forEach((ph, t) => PHOTO.set(t, ph)); settle(part);
     } catch (e) { /* photos are optional: the lists still work without them */ }
   }
 }
@@ -944,7 +949,7 @@ function birdChances() {
   const E = D.expected, me = habitat(), d = E.places.map(p => p[0].reduce((t, v, i) => t + (v - me[i]) ** 2, 0)), w = d.map(v => Math.exp(-v / .18)), sum = w.reduce((a, b) => a + b, 0), hit = E.base.map(v => v * .5), near = new Array(E.birds.length).fill(0);
   E.places.forEach((p, i) => p[1].forEach(b => { hit[b] += w[i]; }));
   d.map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, NEAREST).forEach(([, i]) => E.places[i][1].forEach(b => { near[b]++; }));
-  return E.birds.map((k, i) => ({s: D.byKey.get(k), p: hit[i] / (sum + .5), near: near[i]})).filter(x => x.s);
+  return E.birds.map((k, i) => ({s: D.byKey.get(k), p: hit[i] / (sum + .5), near: near[i]})).filter(x => x.s && !x.s.x);
 }
 function placesFor(c) {
   const P = [], tidal = c.mang.d <= 300 && c.h <= 10;
@@ -1171,7 +1176,7 @@ async function openCard(s, n) {
   getPhotos([s, ...R.list.map(q => q[0])]).then(() => {
     if (!live()) return;
     const ph = PHOTO.get(titleOf(s));
-    $('#cat-pic').innerHTML = ph ? media(s, `<img src="${esc(ph.src)}" alt="Photo of ${name}">`, `<div class="credit"><b>Photo</b> ${credit(ph).replace(/^Photo: /, '').replace('>Wikimedia Commons<', '>source<')}</div>`) : media(s, none);
+    $('#cat-pic').innerHTML = ph ? media(s, `<img src="${esc(ph.src)}" alt="Photo of ${name}">`, `<div class="credit"><b>Photo</b> ${credit(ph).replace(/^Photo: /, '').replace('>Wikimedia Commons<', '>source<')}</div>`) : media(s, titleOf(s) && !PHOTO.has(titleOf(s)) ? '<div class="noimg">The photo could not be loaded. Check the internet, then open this card again.</div>' : none);
     callState(); fillThumbs($('#cat-body'));
   });
   if (!wiki) return;
@@ -1184,7 +1189,7 @@ async function openCard(s, n) {
   if (live() && $('#cat-wiki')) $('#cat-wiki').innerHTML = text;
 }
 function about() {
-  openModal('About BIO·X', `<div class="about"><p class="soft">Version 5.8, 2 January 2027. This version has 14 map layers, including Satellite view and DP 2034 sheet. If you see fewer, ask for the new link.</p>
+  openModal('About BIO·X', `<div class="about"><p class="soft">Version 5.9, 2 January 2027. This version has 14 map layers, including Satellite view and DP 2034 sheet. If you see fewer, ask for the new link.</p>
     <h3>Goal</h3><p>Help retain and preserve the local ecosystem. Every layer is here because it explains which species can live on a site and how a design can protect them.</p>
     <h3>What this pilot covers</h3><ul><li>Greater Mumbai, from Colaba to Dahisar and Mulund, with Sanjay Gandhi National Park and part of Mira-Bhayandar.</li><li>Plants, insects and animals recorded in this area, at records accurate to 250 m. Birds come live from GBIF.</li><li>Terrain from a 30 m elevation model, land cover from tree heights and 2026 satellite pictures, streams and watersheds calculated from terrain.</li><li>Land cover: we compared 360 random places with satellite pictures. The map was right at about 3 of 4. Bare soil may show as paved.</li><li>Buildings: 7.4 lakh outlines. Of 236 built-up places we checked, half lie inside an outline and about 3 in 4 are within 4 m of one, so some buildings are still missing. Most outlines were traced by computer from satellite pictures and can be a few metres off. New buildings may be absent. Nearly all heights in 3D are estimates.</li><li>Rain collection and runoff use published shares for roofs, paving and soil. They are rough and not checked on any site.</li></ul>
     <h3>Please keep in mind</h3><ul><li>No record does not mean a species is absent.</li><li>Ward edges come from OpenStreetMap and are not official.</li>${document.documentElement.dataset.wind === 'off' ? '' : '<li>Wind paths are a simplified simulation, using Mumbai airport wind reports for 2021 to 2025.</li>'}${DP.off ? '' : '<li>Planning details are read live from the map service of BMC’s DP 2034 page. They are not a DP remark. Get the official remark before you design.</li>'}<li>Locations of threatened species are hidden to protect them.</li><li>Forest reserve boundaries come from OpenStreetMap and are not official.</li><li>Seasons come from dated sightings and volunteer flowering notes. They do not show breeding.</li><li>Slope and aspect are unreliable inside the built-up city.</li><li>Native status, planting ideas and protection advice need review by a botanist or ecologist.</li><li>Soil is a rough estimate from a worldwide model, and does not cover the south of the city yet. Aquifers are not available yet.</li><li>Rain is from the nearer of the Santacruz and Colaba weather stations. The app does not predict flooding.</li><li>Green corridors are draft links. The exact routes are not proven.</li></ul>
@@ -1498,7 +1503,7 @@ function reportData() {
   const seasonal = m => birds.state === 'ok' ? birds.list.filter(x => { const q = seasonOf(x.s); return q && q.m.length <= 8 && q.m.includes(m); }) : [];
   const flower = m => found.Plants.filter(x => seasonOf(x.s)?.m.includes(m));
   return {c, blocked, used, seasonal, flower, img: repPlan ??= plan(1000), top: protect(c), native: found.Plants.filter(x => x.s.o === 'Native to India'), name: cleanName(), by: $('#rep-by').value.trim(), filters: Object.values(pick).some(Boolean),
-    exp: expected(c), bee: c.lc === 80 ? null : beeData(c), sens: SENSITIVE.map(n => D.byName.get(n)).filter(Boolean), date: new Date().toLocaleDateString('en-IN', {day: 'numeric', month: 'long', year: 'numeric'}), birdN: birds.state === 'ok' ? birds.list.length : '–'};
+    exp: expected(c), bee: c.lc === 80 ? null : beeData(c), sens: threatened(), date: new Date().toLocaleDateString('en-IN', {day: 'numeric', month: 'long', year: 'numeric'}), birdN: birds.state === 'ok' ? birds.list.length : '–'};
 }
 // species worth a picture: often recorded, one row each for birds, plants, and insects with animals
 function pictureSets(R) {
@@ -1538,7 +1543,7 @@ function fullReport(R) {
     ${top.length > 3 ? `<h3>Also protect</h3><ul class="r-list">${top.slice(3).map(t => `<li>${t}</li>`).join('')}</ul>` : ''}`);
   if (planPage()) P.push(planPage()); if (rulePage()) P.push(rulePage());
   if (plot) P.push(`<h2>Rain and runoff</h2><div class="r-two r-even">${rainPic()}<div>${rainWords}</div></div>${plot.water ? `<h3>Where the rain goes · estimate</h3><div class="r-two r-even"><div>${waterTable(plot.water)}</div><div>${plot.water.roof >= 10 ? `<p>The roofs on the map could collect ${roofWords(plot.water.roof)}</p>` : '<p>No roof is mapped in this plot.</p>'}<p class="cap">${WATERNOTE}</p></div></div>` : ''}`);
-  P.push(`<h2>2 · Life recorded within ${rlabel()}</h2><div class="r-two r-even">${F(`Origin of the ${found.Plants.length} recorded plants, from Kew and GRIIS. Native means native to India, not confirmed for Mumbai.`, found.Plants.length ? originBar(found.Plants) : '<p>No plants recorded.</p>')}<div><h3>Sensitive species in the wider area</h3><p>${R.sens.map(s => `${esc(nice(s))} (${esc(s.t.toLowerCase())})`).join(', ')}. Their locations are withheld. Ask an ecologist to check the site.</p></div></div>
+  P.push(`<h2>2 · Life recorded within ${rlabel()}</h2><div class="r-two r-even">${F(`Origin of the ${found.Plants.length} recorded plants, from Kew and GRIIS. Native means native to India, not confirmed for Mumbai.`, found.Plants.length ? originBar(found.Plants) : '<p>No plants recorded.</p>')}<div><h3>Sensitive species in the wider area</h3><p>${R.sens.slice(0, 12).map(s => `${esc(nice(s))} (${esc(s.t.toLowerCase())})`).join(', ')}${R.sens.length > 12 ? ` and ${R.sens.length - 12} more` : ''}. Their locations are withheld. Ask an ecologist to check the site.</p></div></div>
     <div class="r-two r-even">${F('Recorded plants in flower, by month. Red: this month.', columns(MON.map((_, i) => R.flower(i + 1).length), months, {on: month - 1, label: 'Plants in flower by month'}))}${birds.state === 'ok' ? F('Seasonal birds present, by month. Red: this month. Shows sightings, not breeding.', columns(MON.map((_, i) => R.seasonal(i + 1).length), months, {on: month - 1, label: 'Seasonal birds by month'})) : '<p>Bird records could not be loaded.</p>'}</div>
     ${sets.map(([t, l]) => l.length ? `<h3>${t}</h3><div class="shots">${l.map(x => shot(x.s)).join('')}</div>` : '').join('')}<p class="cap">${R.native.length ? 'Native plants are on the next pages. ' : ''}Often recorded species with a free photo. Photos show the species in general, not this site. Source: Wikimedia Commons.</p>`);
   P.push(...nativePages(R));
@@ -1580,14 +1585,19 @@ function summaryReport(R) {
 function drawReport() {
   const R = reportData();
   $('#rep-pages').innerHTML = mode === 'full' ? fullReport(R) : summaryReport(R);
-  document.title = `BIO-X report ${R.name || site.lat.toFixed(4) + ' ' + site.lon.toFixed(4)}`;
+  document.title = `BIO-X report ${R.name || site.lat.toFixed(4) + ' ' + site.lon.toFixed(4)}`; fitPages();
 }
+// a page with unusually much on it is made slightly smaller, so that it still prints on one sheet
+function fitPages() {
+  document.querySelectorAll('.r-page').forEach(p => { const l = [...p.children].filter(e => !e.matches('.r-head, .r-foot')), set = k => l.forEach(e => { e.style.zoom = k; }); set(''); for (let k = .98; p.scrollHeight > 1124 && k > .78; k -= .02) set(k); });
+}
+const behindReport = on => document.querySelectorAll('header, .main').forEach(e => { e.inert = on; });
 function setMode(m) { mode = m; document.querySelectorAll('[data-mode-r]').forEach(b => b.setAttribute('aria-pressed', b.dataset.modeR === m)); if (!$('#report').hidden) drawReport(); }
 const picturesReady = () => Promise.race([Promise.all([...$('#rep-pages').querySelectorAll('img')].map(i => i.decode().catch(() => {}))), new Promise(f => setTimeout(f, 20000))]);
 // the sharp land cover for the report sheets. Wider circles use the 10 m squares
 async function sharpReport(me) { if (radius > 2000) return; const h = VIEW() + 20, dy = h / KY, dx = h / kx(site.lat), w = await sharpWindow(site.lat - dy, site.lon - dx, site.lat + dy, site.lon + dx).catch(() => null); if (w && me === openReport.run) { repWin = w; repPlan = null; } }
 async function openReport() {
-  repWin = repPlan = repCond = null; sheetCache = new Map(); reliefCache = new Map(); reportFocus = document.activeElement; $('#report').hidden = false; setMode(mode); layerSide(); $('#rep-close').focus();
+  repWin = repPlan = repCond = null; sheetCache = new Map(); reliefCache = new Map(); reportFocus = document.activeElement; $('#report').hidden = false; behindReport(true); setMode(mode); layerSide(); $('#rep-close').focus();
   const wait = t => { $('#rep-print').disabled = !!t; $('#rep-wait').textContent = t; }, me = openReport.run = (openReport.run || 0) + 1, stale = () => me !== openReport.run || $('#report').hidden;
   wait('Waiting for bird records, up to a minute.');
   while (birds.state === 'load' && !stale()) await new Promise(f => setTimeout(f, 300));
@@ -1597,9 +1607,9 @@ async function openReport() {
   await getPhotos([...birds.list.slice(0, 40), ...R.native, ...found.Insects.slice(0, 20), ...found.Animals.slice(0, 15), ...R.used, ...R.exp.bird.slice(0, 12), ...R.exp.plants.slice(0, 12)].map(x => x.s));
   if (stale()) return;
   drawReport(); await picturesReady();
-  if (!stale()) wait('');
+  if (!stale()) { fitPages(); wait(''); }
 }
-function closeReport() { $('#report').hidden = true; document.title = 'BIO·X — Mumbai pilot'; reportFocus?.focus?.({preventScroll: true}); }
+function closeReport() { $('#report').hidden = true; behindReport(false); document.title = 'BIO·X — Mumbai pilot'; reportFocus?.focus?.({preventScroll: true}); }
 $('#rep-close').onclick = closeReport;
 $('#rep-print').onclick = () => window.print();
 $('#rep-name').oninput = $('#rep-by').oninput = drawReport;
@@ -1620,7 +1630,16 @@ $('#radius').onclick = e => {
 const fold = t => t.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\bstn\b/g, 'station').replace(/\brd\b/g, 'road').replace(/\bst\b/g, 'saint').replace(/\bngr\b/g, 'nagar')
   .replace(/['’.]/g, '').replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').replace(/w/g, 'v').replace(/ee/g, 'i').replace(/oo/g, 'u').replace(/([a-z])\1+/g, '$1').replace(/([a-z]{3})s\b/g, '$1').trim();
 const RANK = {Station: 9, Area: 8, Park: 7, 'Natural place': 6, Landmark: 5, Water: 5, Road: 4, Hospital: 3, 'School or college': 3, 'Place of worship': 2, 'Building or society': 1};
-const coordOf = t => { const m = t.match(/^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$/); return m && [+m[1], +m[2]]; };
+// reads 19.07, 72.87 and also 19.07° N, 72.87° E, degrees with minutes and seconds, and a Google Maps address
+function coordOf(t) {
+  const g = t.match(/[@=](-?\d+\.\d+),\s*(-?\d+\.\d+)/); let r = g && [+g[1], +g[2]];
+  if (!r) {
+    const up = t.toUpperCase(), c = up.replace(/LATITUDE|LONGITUDE|LAT|LONG|LNG|LON|[NE:=()]/g, ' ').replace(/[°º'’′"”″,;]/g, ' '); if (!/^[\s\d.+-]+$/.test(c)) return null;
+    const n = (c.match(/[+-]?\d+(?:\.\d+)?/g) || []).map(Number), k = n.length / 2; if (k !== 1 && !((k === 2 || k === 3) && /[°º'’′"”″]/.test(up))) return null;
+    r = [0, 1].map(i => n.slice(i * k, i * k + k).reduce((a, v, j) => a + v / 60 ** j, 0));
+  }
+  return r[0] > 60 && r[1] < 40 ? [r[1], r[0]] : r; // longitude typed first
+}
 function slip(a, b, max) { // spelling distance, given up once it passes max
   if (Math.abs(a.length - b.length) > max) return max + 1;
   let p = [...Array(b.length + 1).keys()];
@@ -1648,7 +1667,7 @@ function findPlaces(text) {
     if (x.names.includes(q)) s += 30; else if (kindless && x.names.includes(kindless)) s += 28; else if (x.names.some(n => n.startsWith(q))) s += 12;
     return {p: x.p, s: s + RANK[x.p[1]] - x.names[0].length / 20};
   }).filter(Boolean).sort((a, b) => b.s - a.s).slice(0, 7).map(x => x.p);
-  for (const [loose, spare] of [[false, 0], [true, 0], [false, 1], [false, 2]]) { if (spare && T.length < spare + 2) break; const r = run(loose, spare); if (r.length) return r; }
+  for (const [loose, spare] of [[false, 0], [true, 0], [false, 1], [false, 2]]) { if (spare && T.length < spare + 2) break; const r = run(loose, spare); if (r.length) { r.sure = !spare; return r; } }
   return [];
 }
 let hits = [], pickAt = -1, typed = 0;
@@ -1694,11 +1713,13 @@ $('#goto').onsubmit = e => {
   e.preventDefault();
   if (!D.byKey) return;
   const c = coordOf(box.value);
-  $('#msg').textContent = '';
+  $('#msg').textContent = ''; $('#place-note').textContent = '';
   if (c) { if (drawing) plotAct('cancel'); hideHits(); if (choose(c[0], c[1])) zoomTo(); return; }
   if (!box.value.trim()) { $('#msg').textContent = 'Type a place, like Borivali station, or coordinates, like 19.2300, 72.8600.'; return; }
   if (!hits.length) hits = findPlaces(box.value);
-  if (hits.length) goPlace(hits[Math.max(0, pickAt)]); else showHits(onlineRow());
+  if (hits.length && (hits.sure !== false || pickAt >= 0)) return goPlace(hits[Math.max(0, pickAt)]); // some words did not match: let the user choose
+  if (hits.length) $('#msg').textContent = 'No exact match. Choose from the list, or search online.';
+  showHits(onlineRow());
 };
 $('#state-btn').onclick = e => { e.stopPropagation(); const w = $('#state-wrap'), o = w.classList.toggle('open'); $('#state-btn').setAttribute('aria-expanded', o); };
 document.addEventListener('click', e => { if (!$('#state-wrap').contains(e.target)) { $('#state-wrap').classList.remove('open'); $('#state-btn').setAttribute('aria-expanded', false); } });
@@ -1709,7 +1730,7 @@ document.querySelectorAll('.view-toggle .view-btn').forEach(b => b.onclick = asy
   if (to3d && !site) { $('#view-toast').classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => $('#view-toast').classList.remove('show'), 3200); return; }
   document.querySelectorAll('.view-toggle .view-btn').forEach(q => { q.classList.toggle('active', q === b); q.setAttribute('aria-pressed', q === b); });
   $('.map-wrap').classList.toggle('in-3d', to3d);
-  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); view3d ??= await import('./view3d.js?v=5.8'); if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
+  if (to3d) { $('#view3d').hidden = false; $('#view3d').classList.add('busy'); $('#msg').textContent = ''; try { view3d ??= await import('./view3d.js?v=5.9'); } catch (e) { console.error(e); document.querySelector('[data-mode="2d"]').click(); $('#msg').textContent = 'The 3D view could not be loaded. Check the internet, then press 3D again.'; return; } if ($('.map-wrap').classList.contains('in-3d')) view3d.show(); }
   else { view3d?.hide(); $('#view3d').hidden = true; map.invalidateSize(); }
 });
 document.querySelectorAll('[data-nav]').forEach(a => a.onclick = e => {
@@ -1731,6 +1752,7 @@ const ready = Promise.all([json('meta'), json('species'), json('records'), json(
   zbin('height', Int16Array), zbin('slope', Uint8Array), zbin('aspect', Uint8Array), zbin('landcover', Uint8Array), zbin('hillshade', Uint8Array), zbin('dem', Int16Array), zbin('soil', Uint8Array), zbin('hand', Uint8Array), zbin('patches', Uint16Array)])
   .then(a => {
     ['meta', 'sp', 'records', 'streams', 'watersheds', 'rivers', 'water', 'roads', 'reserves', 'seasons', 'traits', 'places', 'calls', 'expected', 'links', 'bees', 'photos', 'area', 'wards', 'cover', 'lc10', 'height', 'slope', 'aspect', 'landcover', 'hillshade', 'dem', 'soil', 'hand', 'patches'].forEach((k, i) => D[k] = a[i]);
+    for (const g of [D.height, D.dem]) for (let i = 0; i < g.length; i++) if (g[i] < 0) g[i] = 0; // docks and tidal mud read below the sea
     D.fine = {...D.meta, w: 2880, h: 5760}; D.demMeta = {...D.meta, w: 864, h: 1728}; const shore = D.area; D.area = shore.map(q => [q[1], q[0]]);
     D.species = D.sp.species; D.shortlist = D.sp.shortlist;
     D.species.forEach(s => { if (s.e) s.e = s.e.split(/[,;]/)[0].trim(); if (s.e) s.e = s.e[0].toUpperCase() + s.e.slice(1); });
@@ -1749,14 +1771,17 @@ const ready = Promise.all([json('meta'), json('species'), json('records'), json(
       const b = e.latlng.toBounds(radius * 2), px = map.latLngToContainerPoint(b.getNorthEast()).x - map.latLngToContainerPoint(b.getSouthWest()).x;
       if (px < 160) zoomTo();
     });
+    const goHash = () => { // the address holds the site, so that a link can be shared
+    if (drawing) plotAct('cancel');
     const h = new URLSearchParams(location.hash.slice(1)), nums = t => t.split(',').map(Number), rr = +h.get('r');
     if ([500, 1000, 2000, 5000].includes(rr)) { radius = rr; mark(); }
     const ok = q => q.length === 2 && q.every(isFinite);
     if (h.get('plot')) { const q = h.get('plot').split(';').map(nums); if (q.every(ok) && setPlot(q)) zoomTo(); }
     else if (h.get('at')) { const q = nums(h.get('at')); if (ok(q) && choose(q[0], q[1])) zoomTo(); }
     if (site && h.has('report')) openReport();
+    }; goHash(); addEventListener('hashchange', goHash);
     const g = k => D.species.filter(s => s.g === k).length;
     return {plants: g('Plants'), birds: g('Birds'), insects: g('Insects'), animals: D.species.length - g('Plants') - g('Birds') - g('Insects')};
   })
-  .catch(e => { const t = 'The map data could not be loaded. Check the internet, then reload the page.'; $('#msg').textContent = t; $('#layerlist').innerHTML = `<p class="soft">${t}</p>`; console.error(e); });
+  .catch(e => { const t = typeof DecompressionStream === 'undefined' ? 'This browser is too old for BIO·X. Please update it, or use a recent Chrome, Edge, Firefox or Safari.' : 'The map data could not be loaded. Check the internet, then reload the page.'; $('#msg').textContent = t; $('#layerlist').innerHTML = `<p class="soft">${t}</p>`; console.error(e); });
 window.BIOX = {ready, map};

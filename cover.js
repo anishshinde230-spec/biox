@@ -75,9 +75,11 @@
     .then(r => r.json()).then(j => { if (j.current) { wind = {speed: j.current.wind_speed_10m, dir: j.current.wind_direction_10m, temp: j.current.temperature_2m, live: true}; showLive(); } })
     .catch(() => {});
 
+  const behind = on => document.querySelectorAll('header, .main').forEach(e => { e.inert = on; }); // nothing behind the cover can be reached by keyboard
+  behind(true);
   function exit() {
     if (exited) return;
-    exited = true;
+    exited = true; if (document.getElementById('report').hidden) behind(false);
     cover.classList.add('exiting');
     const m = window.BIOX?.map; m?.scrollWheelZoom.disable();
     setTimeout(() => { cover.style.display = 'none'; cancelAnimationFrame(raf); window.BIOX?.map?.invalidateSize(); setTimeout(() => window.BIOX?.map?.scrollWheelZoom.enable(), 700); document.getElementById('coord').focus({preventScroll: true}); }, still ? 0 : 900);

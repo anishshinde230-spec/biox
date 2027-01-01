@@ -118,6 +118,9 @@ function dpFetch(img, url, done) {
   again();
 }
 let dpFade = .85;
+// A saved copy of the sheet, zoom 14 to 17, on the owner's computer only. It is not on the public site. Missing squares come live from BMC
+const dpSaved = {set: null, missed: null, day: '', ready: null};
+const dpCopy = () => dpSaved.ready ??= ['localhost', '127.0.0.1'].includes(location.hostname) ? fetch('dpcopy/index.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { dpSaved.set = new Set(d.squares); dpSaved.missed = new Set(d.missed); dpSaved.day = new Date(d.date + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'}); } }).catch(() => {}) : Promise.resolve();
 const dpKept = new Map(); // squares already drawn, so that moving back costs nothing
 const DpSheet = L.GridLayer.extend({
   options: {tileSize: 512, minZoom: 14, maxZoom: 19, pane: 'dp', opacity: 1, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, attribution: 'DP 2034: BMC, not an official copy'},
@@ -131,16 +134,22 @@ const DpSheet = L.GridLayer.extend({
   zoomed() { this.lost = 0; this.tell(); },
   tell() {
     const e = this.say?.getContainer(); if (!e || !this._map) return; const z = this._map.getZoom();
-    const t = z < 14 ? 'Zoom in to see the DP 2034 sheet' : this.busy ? 'Loading the DP 2034 sheet from BMC…' : this.lost ? 'BMC’s map did not answer for part of this view. <button class="linky">Try again</button>' : z < 16 ? 'Zoom in more for reservation codes and plot lines' : '';
+    const t = z < 14 ? 'Zoom in to see the DP 2034 sheet' : this.busy ? 'Loading the DP 2034 sheet from BMC…' : this.lost ? 'BMC’s map did not answer for part of this view. <button class="linky">Try again</button>' : z < 16 ? 'Zoom in more for reservation codes and plot lines' : dpSaved.set ? (z < 18 ? `Saved copy of ${dpSaved.day}. Zoom in closer for BMC’s live map` : 'BMC’s live map') : '';
     e.innerHTML = t; e.hidden = !t; e.querySelector('button')?.addEventListener('click', () => { this.lost = 0; this.redraw(); });
   },
   createTile(at, done) {
     const box = document.createElement('div'), S = 512, m = this._map, a = m.unproject([at.x * S, (at.y + 1) * S], at.z), b = m.unproject([(at.x + 1) * S, at.y * S], at.z), own = at.z > 15 && dpOwn(a, b);
     const put = (layers, end) => {
       const k = [at.z, at.x, at.y, layers].join('/'), old = dpKept.get(k), i = old && !old.parentNode ? old : new Image(); i.gone = false; i.alt = ''; i.style.cssText = `position:absolute;inset:0;width:${S}px;height:${S}px`; box.append(i); if (i === old) return setTimeout(end);
-      dpFetch(i, dpPicture(a, b, S, S, at.z, layers), e => { if (e) { this.lost++; i.remove(); } else { dpKept.set(k, i); if (dpKept.size > 150) dpKept.delete(dpKept.keys().next().value); } end(); });
+      const keep = e => { if (e) { this.lost++; i.remove(); } else { dpKept.set(k, i); if (dpKept.size > 150) dpKept.delete(dpKept.keys().next().value); } end(e); }, live = () => dpFetch(i, dpPicture(a, b, S, S, at.z, layers), keep);
+      dpCopy().then(() => {
+        const f = [at.z, at.x + '_' + at.y + (layers === own ? '_' + own : '')].join('/'); if (!dpSaved.set?.has(f)) { if (!dpSaved.set || at.z > 17 || dpSaved.missed.has(f)) return live(); i.remove(); return end(); } // outside Mumbai there is nothing to draw
+        i.onload = () => { i.onload = i.onerror = null; keep(); }; i.onerror = () => { i.onload = i.onerror = null; live(); }; i.src = 'dpcopy/' + f + '.png';
+      });
     };
-    put(at.z > 15 ? dpNear : dpMain, () => { done(null, box); if (own) put(own, () => this.tell()); }); return box;
+    // closer than the copy goes: show the copy enlarged until BMC answers, or if it does not
+    let under = null; if (at.z > 17) dpCopy().then(() => { const n = 2 ** (at.z - 17), x = Math.floor(at.x / n), y = Math.floor(at.y / n), f = `17/${x}_${y}`; if (under === false || !dpSaved.set?.has(f)) return; under = new Image(); under.alt = ''; under.src = 'dpcopy/' + f + '.png'; under.style.cssText = `position:absolute;left:${-(at.x - x * n) * S}px;top:${-(at.y - y * n) * S}px;width:${S * n}px;height:${S * n}px`; box.style.overflow = 'hidden'; box.prepend(under); box.style.opacity = 1; box.style.visibility = 'visible'; });
+    put(at.z > 15 ? dpNear : dpMain, e => { if (!e) { under?.remove(); under = false; } done(null, box); if (own) put(own, () => this.tell()); }); return box;
   }
 });
 // colours as BMC's own map service gives them
