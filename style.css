@@ -332,3 +332,8 @@ table.fsi th, table.fsi td { text-align: right; } table.fsi th:first-child, tabl
 
 .fade { display: flex; align-items: center; gap: 8px; margin-top: 6px; } .fade input { flex: 1; min-width: 0; accent-color: var(--green); }
 .r-page table.srcs { font-size: 6.6pt; line-height: 1.3; } .r-page table.srcs th, .r-page table.srcs td { padding: .35mm 1.5mm .35mm 0; } .r-page table.srcs td:first-child { white-space: nowrap; } .r-page table.srcs td:nth-child(2) { white-space: normal; }
+
+/* small map labels without a box */
+.leaflet-tooltip.tiny-name { background: none; border: 0; box-shadow: none; padding: 0; text-align: center; font: 700 10.5px/1.15 var(--sans, 'DM Sans', sans-serif); color: #2b1240; text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff, 0 0 3px #fff; }
+.leaflet-tooltip.tiny-name::before { display: none; }
+.far-view .near-only { display: none; }

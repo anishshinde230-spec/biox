@@ -2,7 +2,7 @@
    (D, site, plot, radius, surface, painter…). Units are metres: x east, y up, z south. */
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=5.9';
+import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=6.0';
 
 const box = $('#view3d'), stage = $('#v3-stage'), note = $('#v3-note');
 // the satellite picture already shows real trees and roads, so the drawn ones start switched off there
