@@ -2,7 +2,7 @@
    (D, site, plot, radius, surface, painter…). Units are metres: x east, y up, z south. */
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/three/OrbitControls.js';
-import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=5.7';
+import { readModel, settle, keepModel, getModel, dropModel, UNITS } from './model.js?v=5.8';
 
 const box = $('#view3d'), stage = $('#v3-stage'), note = $('#v3-note');
 // the satellite picture already shows real trees and roads, so the drawn ones start switched off there
@@ -135,12 +135,18 @@ function rooftops() {
   for (const v of h) top = Math.max(top, v);
   return model.roof = {half, reach, s, n, h, built, top};
 }
-// hours of direct sun on a clear day, for each of the squares asked for
+// the share of direct sun that gets through the usual cloud and haze, by month and hour
+let haze = null, hazing = false;
+async function getHaze() {
+  if (haze || hazing) return; hazing = true;
+  try { haze = (await (await load('sun.json')).json()).share; if (model.group) { model.year = null; if (SUN.on) sunSite(); } } catch (e) { console.warn('No cloud data', e); } hazing = false;
+}
+// hours of direct sun on a clear day, for each of the squares asked for. "real" has the same with the usual cloud
 function sunHours(m, cells) {
-  const {s, n, h, top} = rooftops(), d = sunDay(m), N = 24, step = (d.set - d.rise) / N, out = new Float32Array(cells.length);
+  const {s, n, h, top} = rooftops(), d = sunDay(m), N = 24, step = (d.set - d.rise) / N, out = new Float32Array(cells.length); out.real = new Float32Array(cells.length);
   for (let t = 0; t < N; t++) {
-    const p = sunAt(m, d.rise + (t + .5) * step), flat = Math.hypot(p.x, p.z), dx = p.x / flat, dz = p.z / flat, up = p.y / flat * s;
-    for (let i = 0; i < cells.length; i++) { const at = cells[i]; let y = h[at] + .3 + up, c = at % n + .5 + dx, r = (at / n | 0) + .5 + dz, lit = true; while (y < top && c >= 0 && r >= 0 && c < n && r < n) { if (h[(r | 0) * n + (c | 0)] > y) { lit = false; break; } y += up; c += dx; r += dz; } if (lit) out[i] += step; }
+    const at0 = d.rise + (t + .5) * step, through = haze ? haze[m][Math.floor(at0)] * step : 0, p = sunAt(m, at0), flat = Math.hypot(p.x, p.z), dx = p.x / flat, dz = p.z / flat, up = p.y / flat * s;
+    for (let i = 0; i < cells.length; i++) { const at = cells[i]; let y = h[at] + .3 + up, c = at % n + .5 + dx, r = (at / n | 0) + .5 + dz, lit = true; while (y < top && c >= 0 && r >= 0 && c < n && r < n) { if (h[(r | 0) * n + (c | 0)] > y) { lit = false; break; } y += up; c += dx; r += dz; } if (lit) { out[i] += step; out.real[i] += through; } }
   }
   return out;
 }
@@ -163,14 +169,14 @@ function sunText() {
   $('#v3-time').textContent = `${clock(SUN.h)}, sun in the ${way}, ${Math.round(p.alt)}° high`; $('#v3-rise').textContent = `21 ${MON[SUN.m]}: sunrise ${clock(d.rise)}, sunset ${clock(d.set)}`;
 }
 function sunSite() { // the answer for the plot, for every month
-  if (!model.year) { const {l} = siteCells(); model.year = l.length ? MON.map((_, m) => mean(sunHours(m, l))) : []; const q = rooftops(); model.shaded = l.filter(i => [10, 95].includes(coverAt(site.lat - ((i / q.n | 0) * q.s + q.s / 2 - q.reach) / KY, site.lon + (i % q.n * q.s + q.s / 2 - q.reach) / kx(site.lat)))).length / (l.length || 1); }
+  if (!model.year) { const {l} = siteCells(); model.real = []; model.year = l.length ? MON.map((_, m) => { const v = sunHours(m, l); model.real.push(mean(v.real)); return mean(v); }) : []; const q = rooftops(); model.shaded = l.filter(i => [10, 95].includes(coverAt(site.lat - ((i / q.n | 0) * q.s + q.s / 2 - q.reach) / KY, site.lon + (i % q.n * q.s + q.s / 2 - q.reach) / kx(site.lat)))).length / (l.length || 1); }
   const y = model.year, name = plot ? 'open ground in the plot' : 'open ground at the site'; if (!y.length) { $('#v3-sunsite').innerHTML = '<p>A building covers this spot, so there is no open ground to measure.</p>'; return; }
-  const h = y[SUN.m], lo = y.indexOf(Math.min(...y)), top = Math.max(...y), f = v => String(Math.round(v * 2) / 2), woods = model.shaded > .3;
-  $('#v3-sunsite').innerHTML = `<p><b>About ${f(h)} hours of direct sun</b> on ${name}, on a clear day.${woods ? ` That is above the trees. <b>Trees cover about ${Math.round(model.shaded * 100)}% of it, so the ground gets much less.</b> Keep them, and choose shade plants under them.</p><p>In the gaps, look for` : '<br>Look for'} plants marked <b>${sunWord(h) === 'Deep shade' ? 'Part shade' : sunWord(h)}</b>.${sunWord(h) === 'Deep shade' ? ' Few will grow well in this little light.' : ''}</p>
-    <div class="v3-bars" role="img" aria-label="Hours of direct sun by month: ${y.map((v, i) => MON[i] + ' ' + f(v)).join(', ')}">${y.map((v, i) => `<span title="${MON[i]}: ${f(v)} hours"><i class="${i === SUN.m ? 'now' : ''}" style="height:${Math.max(2, v / top * 34)}px"></i>${MON[i][0]}</span>`).join('')}</div>
-    <p class="soft">Least in ${MON[lo]}, ${f(y[lo])} hours. Trees and clouds are not counted, so June to September will be lower. Building heights are mostly estimates.</p>`;
+  const h = y[SUN.m], lo = y.indexOf(Math.min(...y)), top = Math.max(...y), f = v => String(Math.round(v * 2) / 2), woods = model.shaded > .3, cl = !!haze;
+  $('#v3-sunsite').innerHTML = `<p><b>About ${f(h)} hours of direct sun</b> on ${name}, on a clear day.${cl ? ` <b>About ${f(model.real[SUN.m])} hours</b> with the usual cloud and haze in ${MON[SUN.m]}.` : ''}${woods ? ` That is above the trees. <b>Trees cover about ${Math.round(model.shaded * 100)}% of it, so the ground gets much less.</b> Keep them, and choose shade plants under them.</p><p>In the gaps, look for` : '<br>Look for'} plants marked <b>${sunWord(h) === 'Deep shade' ? 'Part shade' : sunWord(h)}</b>.${sunWord(h) === 'Deep shade' ? ' Few will grow well in this little light.' : ''}</p>
+    <div class="v3-bars" role="img" aria-label="Hours of direct sun by month: ${y.map((v, i) => MON[i] + ' ' + f(v) + (cl ? ', with cloud ' + f(model.real[i]) : '')).join('; ')}">${y.map((v, i) => `<span title="${MON[i]}: ${f(v)} hours on a clear day${cl ? `, ${f(model.real[i])} with the usual cloud` : ''}"><i class="${i === SUN.m ? 'now' : ''}" style="height:${Math.max(2, v / top * 34)}px">${cl ? `<b style="height:${Math.round(model.real[i] / v * 100) || 0}%"></b>` : ''}</i>${MON[i][0]}</span>`).join('')}</div>
+    <p class="soft">Least in ${MON[lo]}, ${f(y[lo])} hours. ${cl ? 'Pale bar: clear day. Dark part: with the usual cloud, from weather records for Mumbai.' : 'Clouds are not counted, so June to September will be lower.'} The plant label uses the clear day. Tree shade is not counted. Building heights are mostly estimates.</p>`;
 }
-function sunKey() { $('#v3-sunkey').innerHTML = SUN.map ? HOURS.map(b => `<span><i style="background:${b[1]}"></i>${b[2]}</span>`).join('') + `<p class="soft">Hours of direct sun on 21 ${MON[SUN.m]}, within about ${Math.round(model.hours.half / 10) * 10} m. Drawn trees are hidden, because they are not counted.</p>` : ''; }
+function sunKey() { $('#v3-sunkey').innerHTML = SUN.map ? HOURS.map(b => `<span><i style="background:${b[1]}"></i>${b[2]}</span>`).join('') + `<p class="soft">Hours of direct sun on a clear 21 ${MON[SUN.m]}, within about ${Math.round(model.hours.half / 10) * 10} m. Drawn trees are hidden, because they are not counted.</p>` : ''; }
 /* ---------- suggested native plants on the plot ---------- */
 const PLANTS = {on: false, seed: 3}, TINT = ['#1f6f4a', '#d98a2b', '#8fbf3f', '#b0497a', '#3f8fa8', '#e2c23c', '#7a5bb0', '#c9563c'];
 const grown = t => t.h.length > 1 ? (t.h[0] + t.h[1]) / 2 : t.h[0]; // the middle of the recorded range
@@ -430,6 +436,7 @@ function designControls(c) {
 }
 let playing = 0;
 function sunChanged(monthToo) {
+  if (SUN.on) getHaze();
   if (!model.group) return; const d = sunDay(SUN.m); SUN.h = Math.max(Math.ceil(d.rise * 6 + .5) / 6, Math.min(Math.floor(d.set * 6 - .5) / 6, SUN.h));
   $('#v3-sunon').checked = SUN.on; $('#v3-sunmap').checked = SUN.map; $('#v3-month').value = SUN.m; $('#v3-sunbody').classList.toggle('off', !SUN.on);
   if (SUN.on) { sunText(); if (monthToo) { sunSite(); if (SUN.map && model.hours?.m !== SUN.m) hoursMap(); } sunKey(); }
@@ -513,14 +520,14 @@ function showWind() {
   drop(model.streaks); model.streaks = null; const f = WIND.on ? WIND.res : null; model.wind = f && WIND.map ? {half: WR, pic: windPicture(f)} : null;
   fadeTrees(); if (f) { model.group.add(model.streaks = makeStreaks(f)); blow(); } paintGround(); draw();
 }
-const windWord = v => v < .25 ? 'almost still' : v < .6 ? 'a light wind' : v < 1.1 ? 'nearly the full open wind' : 'faster than the open wind';
+const windWord = v => v < .25 ? 'hardly any wind' : v < .6 ? 'a light wind' : v < 1.1 ? 'nearly the full open wind' : 'faster than the open wind';
 async function windChanged() {
   $('#v3-windon').checked = WIND.on; $('#v3-windmap').checked = WIND.map; $('#v3-windbody').classList.toggle('off', !WIND.on); const run = ++WIND.run, key = built, out = $('#v3-windsite');
   if (!WIND.on || !model.group) { WIND.job?.terminate(); WIND.job = WIND.res = null; if (model.group) showWind(); return; }
   if (!windData) try { windData = (await (await load('wind.json')).json()).sets; } catch (e) { out.innerHTML = '<p>The wind data could not be loaded.</p>'; return; }
   const w = windData[WIND.set], [sea, day] = WIND.set.split(' '), ok = () => run === WIND.run && key === built && WIND.on, note = p => { if (ok()) out.innerHTML = `<p role="status">Working out the wind path… ${Math.round(p * 100)}%</p>`; };
   $('#v3-sea').value = sea; $('#v3-day').value = day; WIND.res = null; showWind();
-  $('#v3-windfrom').innerHTML = `<i style="transform:rotate(calc(var(--turn, 0rad) + ${w.dir + 180}deg))" aria-hidden="true">↑</i><span>From the <b>${wayOf(w.dir)}</b>, about ${w.speed} m/s in the open.${w.share < 45 ? ' The wind changes a lot at this time, so this is only one of several.' : ` It blows from about there ${w.share}% of the time.`}</span>`;
+  $('#v3-windfrom').innerHTML = `<i style="transform:rotate(calc(var(--turn, 0rad) + ${w.dir + 180}deg))" aria-hidden="true">↑</i><span>From the <b>${wayOf(w.dir)}</b>, about ${w.speed} m/s in the open.${w.share < 45 ? ` The wind changes a lot at this time. It comes from about there only ${w.share}% of the time.` : ` It blows from about there ${w.share}% of the time.`}${w.calm >= 10 ? ` The air is calm in ${w.calm}% of hours.` : ''}</span>`;
   note(0); await new Promise(f => setTimeout(f, 30)); if (!ok()) return;
   try {
     const f = await solve(windGrid(w.dir), p => note(p * (DESIGN.list.length ? .5 : 1))); if (!ok()) return; WIND.res = f; showWind(); const v = windSite(f); let was = NaN;
@@ -534,7 +541,7 @@ function closer() { // near enough to follow the streaks
   if (!G) return; const y = G.at(0, 0), w = Math.max(1, 1.45 / camera.aspect), R = Math.min(G.R, WR * 1.25); controls.target.set(0, y, 0); camera.position.set(R * .7 * w, y + R * 1.75 * w, R * 1.5 * w); controls.update(); draw();
 }
 function windControls(alone) {
-  $('#v3-windnote').textContent = `A simplified, flat simulation of one layer of air near the ground, within ${WR} m. It leaves out hills, gusts, heat and wind over roofs. Lanes under about 4 m may look closed, and dense areas look stiller than they really are. Not checked against measurements. Use it to compare options, not for safety or comfort.`;
+  $('#v3-windnote').textContent = `A simplified, flat simulation of one layer of air near the ground, within ${WR} m. It leaves out hills, gusts, heat and wind over roofs. Lanes under about 4 m may look closed, and dense areas look stiller than they really are. The open wind comes from five years of Mumbai airport reports, so the coast and hills may differ. The flow around buildings is not checked against measurements. Use it to compare options, not for safety or comfort.`;
   $('#v3-sea').innerHTML = Object.entries(SEASONS).map(([k, v]) => `<option value="${k}">${v}</option>`).join(''); $('#v3-day').innerHTML = Object.entries(HOURSET).map(([k, v]) => `<option value="${k}">${v}</option>`).join('');
   $('#v3-windkey').innerHTML = WINDS.map(w => `<span><i style="background:${w[1]}"></i>${w[2]}</span>`).join('');
   $('#v3-wind').ontoggle = e => { alone(e); if (e.target.open && !WIND.on && !WIND.seen) { WIND.on = WIND.seen = true; closer(); if (SUN.map) { SUN.map = false; sunChanged(true); } windChanged(); } };
