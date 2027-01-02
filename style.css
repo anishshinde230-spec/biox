@@ -65,6 +65,8 @@ nav a.active, nav a:hover { color: var(--ink); background: var(--paper-dim); }
 #legend .key b { display: block; font-weight: 500; letter-spacing: 1px; text-transform: uppercase; font-size: 9px; color: var(--ink-soft); margin-bottom: 4px; }
 #legend .key div { padding: 1px 0; }
 .sw { display: inline-block; width: 10px; height: 10px; border: 1px solid rgba(0,0,0,.25); margin-right: 6px; vertical-align: -1px; }
+.rights { padding-top: 10px; font-size: 12px; line-height: 1.7; color: var(--ink-soft); }
+.cover-credit a { color: inherit; pointer-events: auto; }
 .sidebar-note { margin-top: auto; padding-top: 16px; border-top: 1.3px solid var(--line-soft); font-family: var(--mono); font-size: 9px; line-height: 1.8; color: var(--ink-soft); letter-spacing: .3px; }
 
 .map-wrap { flex: 1; min-width: 0; }

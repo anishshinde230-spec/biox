@@ -88,7 +88,7 @@
   if (/[#&]report=1/.test(location.hash)) { exit(); cover.style.display = 'none'; } // only a direct report link skips the cover
   canvas.addEventListener('click', exit);
   addEventListener('wheel', e => { if (e.deltaY > 0) exit(); }, {passive: true});
-  addEventListener('keydown', e => { if (!exited && ['Enter', ' ', 'ArrowDown', 'Escape'].includes(e.key)) { e.preventDefault(); exit(); } });
+  addEventListener('keydown', e => { if (!exited && e.target.tagName !== 'A' && ['Enter', ' ', 'ArrowDown', 'Escape'].includes(e.key)) { e.preventDefault(); exit(); } });
   addEventListener('resize', () => { if (!exited) { resize(); if (still) stillFrame(); } }, {passive: true});
 
   resize(); showLive();

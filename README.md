@@ -7,7 +7,7 @@ BIO·X helps architects, urban designers, landscape architects, ecologists and s
 **For discussion, not for decisions yet.** Native status, plant suitability, habitat links and green corridors have not been reviewed by a botanist or an ecologist, and the app has not been tested on real projects. "No record" does not mean a species is absent. Locations of threatened species are left out on purpose.
 
 ## Credit
-Please name "BIO·X, Ar. Anish, 2026" when you show or cite this work. See `CITATION.cff`. No licence to reuse the code or design is given yet; please ask first.
+© 2026–2027 Ar. Anish. Please name "BIO·X, Ar. Anish, 2027" when you show or cite this work. See `CITATION.cff` and `terms.html`. No licence to reuse the code or design is given yet; please ask first.
 
 ## Data
 The data belongs to its owners and keeps its own terms. Many species records are for non-commercial use only.
