@@ -1,5 +1,5 @@
 /* Planning details of a drawn plot: read live from the map service of BMC's own DP 2034 page.
-   Nothing is copied or kept. Uses the globals of app.js (plot, inRing, segDist, esc, row, folded…). */
+   The sheet itself is shown from a saved copy, see dpSaved below. Uses the globals of app.js (plot, inRing, segDist, esc, row, folded…). */
 const DP = {url: 'https://agsmaps.mcgm.gov.in/server/rest/services/Development_Plan_2034/MapServer/identify', page: 'https://dpremarks.mcgm.gov.in/dp2034/', off: document.documentElement.dataset.plan === 'off', road: 0};
 const ZONES = {R: 'Residential (R)', C: 'Commercial (C)', I: 'Industrial (I)', SDZ: 'Special Development Zone (SDZ)', NDZ: 'No Development Zone (NDZ)', 'NDZ/SDZ (Slum)': 'NDZ or SDZ, slum area', 'G-Z': 'Green Zone (GZ)', NA: 'Natural Area (NA), environmentally sensitive'};
 // things that matter if the plot is in or touches them: [layer, words, what to do]
@@ -118,12 +118,23 @@ function dpFetch(img, url, done) {
   again();
 }
 let dpFade = .85;
-// A saved copy of the sheet, zoom 14 to 17, on the owner's computer only. It is not on the public site. Missing squares come live from BMC
-const dpSaved = {set: null, missed: null, day: '', ready: null};
-const dpCopy = () => dpSaved.ready ??= ['localhost', '127.0.0.1'].includes(location.hostname) ? fetch('dpcopy/index.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { dpSaved.set = new Set(d.squares); dpSaved.missed = new Set(d.missed); dpSaved.day = new Date(d.date + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'}); } }).catch(() => {}) : Promise.resolve();
+// A saved copy of the sheet, zoom 14 to 17, packed in dpmap/. Delete dpmap/index.json to switch it off: everything then comes live from BMC
+const dpSaved = {set: null, missed: null, day: '', ready: null, urls: new Map(), whole: new Map()};
+const dpCopy = () => dpSaved.ready ??= fetch('dpmap/index.json').then(r => r.ok ? r.json() : null).then(d => { if (d) { dpSaved.set = new Map(Object.entries(d.squares)); dpSaved.missed = new Set(d.missed); dpSaved.day = new Date(d.date + 'T12:00').toLocaleDateString('en-GB', {day: 'numeric', month: 'long', year: 'numeric'}); } }).catch(() => { dpSaved.ready = null; });
+// one picture out of its pack. A server that sends only whole files is fine too
+async function dpPiece(f) {
+  const [n, at, len] = dpSaved.set.get(f), url = `dpmap/dp_${String(n).padStart(2, '0')}.zip`; let b = dpSaved.whole.get(n)?.slice(at, at + len);
+  if (!b) {
+    const r = await fetch(url, {headers: {Range: `bytes=${at}-${at + len - 1}`}, signal: AbortSignal.timeout(20000)}); if (!r.ok) throw Error(r.status);
+    b = await r.arrayBuffer(); if (r.status === 200) { dpSaved.whole.set(n, b); b = b.slice(at, at + len); }
+  }
+  const h = new Uint8Array(b, 0, 4); if (b.byteLength !== len || h[0] !== 0x89 || h[1] !== 0x50) throw Error('not a picture');
+  return URL.createObjectURL(new Blob([b], {type: 'image/png'}));
+}
+const dpSquare = f => { if (!dpSaved.urls.has(f)) { const job = dpPiece(f); dpSaved.urls.set(f, job); job.catch(() => dpSaved.urls.delete(f)); } return dpSaved.urls.get(f); };
 const dpKept = new Map(); // squares already drawn, so that moving back costs nothing
 const DpSheet = L.GridLayer.extend({
-  options: {tileSize: 512, minZoom: 14, maxZoom: 19, pane: 'dp', opacity: 1, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, attribution: 'DP 2034: BMC, not an official copy'},
+  options: {tileSize: 512, minZoom: 14, maxZoom: 19, pane: 'dp', opacity: 1, updateWhenIdle: true, updateWhenZooming: false, keepBuffer: 2, attribution: 'DP 2034: BMC (MCGM), not an official copy'},
   initialize() { this.lost = 0; this.on('loading', () => { this.busy = true; this.tell(); }).on('load', () => { this.busy = false; this.tell(); }).on('tileunload', e => e.tile.querySelectorAll('img').forEach(i => { i.gone = true; })); },
   onAdd(m) {
     if (!m.getPane('dp')) { m.createPane('dp').style.zIndex = 300; m.getPane('dp').style.pointerEvents = 'none'; } this.options.opacity = dpFade; this.lost = 0; this.busy = false;
@@ -134,7 +145,7 @@ const DpSheet = L.GridLayer.extend({
   zoomed() { this.lost = 0; this.tell(); },
   tell() {
     const e = this.say?.getContainer(); if (!e || !this._map) return; const z = this._map.getZoom();
-    const t = z < 14 ? 'Zoom in to see the DP 2034 sheet' : this.busy ? 'Loading the DP 2034 sheet from BMC…' : this.lost ? 'BMC’s map did not answer for part of this view. <button class="linky">Try again</button>' : z < 16 ? 'Zoom in more for reservation codes and plot lines' : dpSaved.set ? (z < 18 ? `Saved copy of ${dpSaved.day}. Zoom in closer for BMC’s live map` : 'BMC’s live map') : '';
+    const t = z < 14 ? 'Zoom in to see the DP 2034 sheet' : this.busy ? (dpSaved.set && z > 17 ? `Saved copy of ${dpSaved.day}, enlarged. BMC’s live map is loading…` : dpSaved.set ? 'Loading the DP 2034 sheet…' : 'Loading the DP 2034 sheet from BMC…') : this.lost ? (dpSaved.set && z > 17 ? `BMC’s live map did not answer. This is the saved copy of ${dpSaved.day}, enlarged.` : 'BMC’s map did not answer for part of this view.') + ' <button class="linky">Try again</button>' : z < 16 ? (dpSaved.set ? `BMC’s map, copy saved on ${dpSaved.day}. Zoom in more for codes and plot lines` : 'Zoom in more for reservation codes and plot lines') : dpSaved.set ? (z < 18 ? `BMC’s map, copy saved on ${dpSaved.day}. Not official. Zoom in closer for the live map` : 'BMC’s live map') : '';
     e.innerHTML = t; e.hidden = !t; e.querySelector('button')?.addEventListener('click', () => { this.lost = 0; this.redraw(); });
   },
   createTile(at, done) {
@@ -144,16 +155,16 @@ const DpSheet = L.GridLayer.extend({
       const keep = e => { if (e) { this.lost++; i.remove(); } else { dpKept.set(k, i); if (dpKept.size > 150) dpKept.delete(dpKept.keys().next().value); } end(e); }, live = () => dpFetch(i, dpPicture(a, b, S, S, at.z, layers), keep);
       dpCopy().then(() => {
         const f = [at.z, at.x + '_' + at.y + (layers === own ? '_' + own : '')].join('/'); if (!dpSaved.set?.has(f)) { if (!dpSaved.set || at.z > 17 || dpSaved.missed.has(f)) return live(); i.remove(); return end(); } // outside Mumbai there is nothing to draw
-        i.onload = () => { i.onload = i.onerror = null; keep(); }; i.onerror = () => { i.onload = i.onerror = null; live(); }; i.src = 'dpcopy/' + f + '.png';
+        i.onload = () => { i.onload = i.onerror = null; keep(); }; i.onerror = () => { i.onload = i.onerror = null; live(); }; dpSquare(f).then(u => { i.src = u; }, () => { i.onload = i.onerror = null; live(); });
       });
     };
     // closer than the copy goes: show the copy enlarged until BMC answers, or if it does not
-    let under = null; if (at.z > 17) dpCopy().then(() => { const n = 2 ** (at.z - 17), x = Math.floor(at.x / n), y = Math.floor(at.y / n), f = `17/${x}_${y}`; if (under === false || !dpSaved.set?.has(f)) return; under = new Image(); under.alt = ''; under.src = 'dpcopy/' + f + '.png'; under.style.cssText = `position:absolute;left:${-(at.x - x * n) * S}px;top:${-(at.y - y * n) * S}px;width:${S * n}px;height:${S * n}px`; box.style.overflow = 'hidden'; box.prepend(under); box.style.opacity = 1; box.style.visibility = 'visible'; });
+    let under = null; if (at.z > 17) dpCopy().then(() => { const n = 2 ** (at.z - 17), x = Math.floor(at.x / n), y = Math.floor(at.y / n), f = `17/${x}_${y}`; if (under === false || !dpSaved.set?.has(f)) return; under = new Image(); under.alt = ''; dpSquare(f).then(u => { if (under) under.src = u; }, () => {}); under.style.cssText = `position:absolute;left:${-(at.x - x * n) * S}px;top:${-(at.y - y * n) * S}px;width:${S * n}px;height:${S * n}px`; box.style.overflow = 'hidden'; box.prepend(under); box.style.opacity = 1; box.style.visibility = 'visible'; });
     put(at.z > 15 ? dpNear : dpMain, e => { if (!e) { under?.remove(); under = false; } done(null, box); if (own) put(own, () => this.tell()); }); return box;
   }
 });
 // colours as BMC's own map service gives them
-const DPKEY = [['#fffaf2', 'Residential zone, R'], ['#f2d9b3', 'Commercial zone, C'], ['#e6d9ff', 'Industrial zone, I'], ['#8cd9bd', 'No development or special development zone'], ['#8cd980', 'Natural area, NA'], ['#4ce600', 'Green zone, G-Z, with pink lines'], ['#80cc00', 'Open space'], ['#e60000', 'Education'], ['#ff3300', 'Health'], ['#ffcc00', 'Housing'], ['#ff9999', 'Social amenity'], ['#cc6633', 'Public utility'], ['#999999', 'Transport'], ['#e69800', 'Planned road or widening, width in m'], ['transparent', 'Codes from R: reserved. From E: existing use, hatched'], ['transparent', 'Not an official copy of the DP sheet']];
+const DPKEY = [['#fffaf2', 'Residential zone, R'], ['#f2d9b3', 'Commercial zone, C'], ['#e6d9ff', 'Industrial zone, I'], ['#8cd9bd', 'No development or special development zone'], ['#8cd980', 'Natural area, NA'], ['#4ce600', 'Green zone, G-Z, with pink lines'], ['#80cc00', 'Open space'], ['#e60000', 'Education'], ['#ff3300', 'Health'], ['#ffcc00', 'Housing'], ['#ff9999', 'Social amenity'], ['#cc6633', 'Public utility'], ['#999999', 'Transport'], ['#e69800', 'Planned road or widening, width in m'], ['transparent', 'Codes from R: reserved. From E: existing use, hatched'], ['transparent', 'Map by BMC (MCGM). Not an official copy of the DP sheet']];
 // the sheet around the plot, for the report
 function planMap() {
   const ys = plot.pts.map(q => q[0]), xs = plot.pts.map(q => q[1]), cy = (Math.min(...ys) + Math.max(...ys)) / 2, cx = (Math.min(...xs) + Math.max(...xs)) / 2, high = Math.max(110, (Math.max(...ys) - Math.min(...ys)) * KY * .8, (Math.max(...xs) - Math.min(...xs)) * kx(cy) * .45), wide = high * 2, W = 1360, H = 680;
