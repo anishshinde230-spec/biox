@@ -18,7 +18,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,300;0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,900;1,9..40,400&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap">
 <script type="importmap">{"imports": {"three": "./vendor/three/three.module.js"}}</script>
-<link rel="stylesheet" href="style.css?v=6.2">
+<link rel="stylesheet" href="style.css?v=6.4">
 </head>
 <body>
 <noscript><p style="padding:20px">BIO·X needs JavaScript. Please switch it on in your browser.</p></noscript>
@@ -105,8 +105,10 @@
           <div class="v3-line"><select id="v3-month" aria-label="Month"></select><button id="v3-play">Play the day</button></div>
           <input type="range" id="v3-hour" step="any" aria-label="Time of day">
           <div id="v3-time"></div><div id="v3-rise" class="soft"></div>
-          <div id="v3-sunsite"></div>
-          <label><input type="checkbox" id="v3-sunmap"> Colour the ground by hours of sun</label><div id="v3-sunkey"></div>
+          <label for="v3-sunlook" class="v3-look">Colour the buildings by</label><div class="v3-line"><select id="v3-sunlook"><option value="">Light and shadow</option><option value="hours">Hours of sun</option><option value="heat">Heat from the sun in a year</option></select></div>
+          <div id="v3-sunkey"></div><div id="v3-sunpick" role="status"></div><div id="v3-wallsite"></div><div id="v3-sunnote"></div>
+          <h4 class="v3-h">Sun on the open ground</h4><div id="v3-sunsite"></div>
+          <label><input type="checkbox" id="v3-sunpath" checked> Show the path of the sun</label>
         </div>
       </details>
       <details class="v3-panel" id="v3-wind"><summary>Wind path</summary>
@@ -168,7 +170,7 @@
 <script src="vendor/leaflet.js"></script>
 <script src="plan.js?v=6.1"></script>
 <script src="cad.js?v=6.1"></script>
-<script src="app.js?v=6.3"></script>
+<script src="app.js?v=6.4"></script>
 <script src="cover.js?v=6.2"></script>
 </body>
 </html>

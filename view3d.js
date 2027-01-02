@@ -47,7 +47,7 @@ function paintGround() {
   if (SHOW.reserve) { const edge = D.reserves.features.filter(f => !isEsz(f)); if (sat) P.each(edge, '#12351c', 12); P.each(edge, sat ? '#a6ec6f' : '#1b7837', 6); }
   if (SHOW.links) { P.each(D.links.features, '#fff', 13); P.each(D.links.features, f => f.properties.main ? LINKS.main : LINKS.other, 8); }
   if (plot) { x.beginPath(); plot.pts.forEach((q, i) => x[i ? 'lineTo' : 'moveTo'](P.X(q[1]), P.Y(q[0]))); x.closePath(); x.fillStyle = 'rgba(165,50,28,.18)'; x.fill(); x.strokeStyle = '#A5321C'; x.lineWidth = Math.max(4, 5 * u); x.stroke(); }
-  if (model.wind || SUN.map && model.hours) { const h = model.wind || model.hours, w = 2 * h.half * P.k; x.imageSmoothingEnabled = true; x.globalAlpha = .88; x.drawImage(h.pic, size / 2 - h.half * P.k, size / 2 - h.half * P.k, w, w); x.globalAlpha = 1; if (plot) P.line(plot.ring, '#A5321C', 5); }
+  if (model.wind || SUN.look === 'hours' && model.hours) { const h = model.wind || model.hours, w = 2 * h.half * P.k; x.imageSmoothingEnabled = true; x.globalAlpha = .88; x.drawImage(h.pic, size / 2 - h.half * P.k, size / 2 - h.half * P.k, w, w); x.globalAlpha = 1; if (plot) P.line(plot.ring, '#A5321C', 5); }
   x.restore(); model.land?.material.color.setScalar(sat ? 1.7 : 1); // the photo is dark, so lift it
   if (model.texture) model.texture.needsUpdate = true;
 }
@@ -107,7 +107,9 @@ function makeMark() {
   return g;
 }
 /* ---------- sun and shade ---------- */
-const SUN = {on: false, map: false, m: new Date().getMonth(), h: 10}, HOURS = [[2, '#3b3f5c', 'Under 2 hours'], [4, '#7d6f7c', '2 to 4'], [6, '#c08a5a', '4 to 6'], [8, '#edb33f', '6 to 8'], [99, '#fbe88f', '8 or more']];
+const SUN = {on: false, look: '', path: true, m: new Date().getMonth(), h: 10, get map() { return !!this.look; }, set map(v) { this.look = v ? 'hours' : ''; }};
+const HOURS = [[2, '#35478c', 'Under 2 hours'], [4, '#84468f', '2 to 4'], [6, '#cf4a5c', '4 to 6'], [8, '#f38b35', '6 to 8'], [99, '#fbd94a', '8 or more']];
+const HEAT = [[300, '#35478c', 'Under 300'], [600, '#84468f', '300 to 600'], [900, '#cf4a5c', '600 to 900'], [1300, '#f38b35', '900 to 1,300'], [1e9, '#fbd94a', '1,300 or more']];
 // where the sun is on the 21st of a month, at an Indian clock time (NOAA's short method)
 function sunAt(m, h) {
   const r = Math.PI / 180, day = Math.round((Date.UTC(2026, m, 21) - Date.UTC(2026, 0, 1)) / 864e5) + 1, g = 2 * Math.PI / 365 * (day - 1 + (h - 5.5 - 12) / 24), c = Math.cos, s = Math.sin;
@@ -176,7 +178,93 @@ function sunSite() { // the answer for the plot, for every month
     <div class="v3-bars" role="img" aria-label="Hours of direct sun by month: ${y.map((v, i) => MON[i] + ' ' + f(v) + (cl ? ', with cloud ' + f(model.real[i]) : '')).join('; ')}">${y.map((v, i) => `<span title="${MON[i]}: ${f(v)} hours on a clear day${cl ? `, ${f(model.real[i])} with the usual cloud` : ''}"><i class="${i === SUN.m ? 'now' : ''}" style="height:${Math.max(2, v / top * 34)}px">${cl ? `<b style="height:${Math.round(model.real[i] / v * 100) || 0}%"></b>` : ''}</i>${MON[i][0]}</span>`).join('')}</div>
     <p class="soft">Least in ${MON[lo]}, ${f(y[lo])} hours. ${cl ? 'Pale bar: clear day. Dark part: with the usual cloud, from weather records for Mumbai.' : 'Clouds are not counted, so June to September will be lower.'} The plant label uses the clear day. Tree shade is not counted. Building heights are mostly estimates.</p>`;
 }
-function sunKey() { $('#v3-sunkey').innerHTML = SUN.map ? HOURS.map(b => `<span><i style="background:${b[1]}"></i>${b[2]}</span>`).join('') + `<p class="soft">Hours of direct sun on a clear 21 ${MON[SUN.m]}, within about ${Math.round(model.hours.half / 10) * 10} m. Drawn trees are hidden, because they are not counted.</p>` : ''; }
+function sunKey() {
+  const key = SUN.look === 'heat' ? HEAT : HOURS; $('#v3-sunkey').innerHTML = !SUN.map ? '' : key.map(b => `<span><i style="background:${b[1]}"></i>${b[2]}</span>`).join(''); $('#v3-sunnote').innerHTML = !SUN.map ? '' : `<p class="soft">${SUN.look === 'heat' ? 'Energy of sunlight falling on each part in a year, in kWh per sq m, with the usual cloud. It is not the temperature of the wall.' : `Hours of direct sun on a clear 21 ${MON[SUN.m]}. The ground is coloured within about ${Math.round((model.hours?.half || 0) / 10) * 10} m.`} Trees are hidden, because they are not counted. Balconies, windows and overhangs are not on the map.</p>`;
+}
+/* ---------- sun on walls and roofs ---------- */
+const SIDES = ['Roof', 'South', 'West', 'East', 'North'], sideOf = (x, y, z) => y > .7 ? 'Roof' : y < -.5 ? '' : Math.abs(x) > Math.abs(z) ? (x > 0 ? 'East' : 'West') : z > 0 ? 'South' : 'North';
+let strength = null, crew = [], wallRun = 0;
+const stopWalls = () => { wallRun++; crew.forEach(w => w.terminate()); crew = []; };
+function dropWalls() { stopWalls(); for (const k of ['wallsMesh', 'hotMesh']) { drop(model[k]); model[k] = null; } model.walls = null; }
+// every wall and roof near the site, cut into small patches, with the faces that can shade them
+function wallPatches() {
+  const phone = innerWidth <= 860, room = phone ? 14000 : 40000, mine = model.foot0.length, tri = [], pts = [], nor = [], two = [], pos = [], info = [], edges = [], F = model.foot.map(([l, top], i) => { const c = middle(l); return {l, top, i, c, d: Math.hypot(c.x, c.y), base: standsAt(l)}; }).sort((a, b) => a.d - b.d);
+  const own = F.filter(f => f.i >= mine); let sub = own; if (!sub.length) sub = plot ? F.filter(f => inPlot(f.c)) : F.filter(f => inPoly(0, 0, f.l) || f.d < 25).slice(0, 1);
+  const chosen = new Set(sub), name = own.length ? (own.length > 1 ? 'Your buildings' : 'Your building') : !sub.length ? '' : plot ? (sub.length > 1 ? 'The buildings in the plot' : 'The building in the plot') : 'The building here';
+  const patch = (a, b, c, d, n, f, side, wall, both) => { // three or four corners
+    const q = d ? [a, b, c, a, c, d] : [a, b, c], k = d ? 4 : 3, m = [0, 1, 2].map(j => (a[j] + b[j] + c[j] + (d ? d[j] : 0)) / k); pts.push(...m); nor.push(...n); two.push(both ? 1 : 0);
+    const u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]], v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]], area = Math.hypot(u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]) / (d ? 1 : 2); info.push({at: pos.length / 3, n: q.length, f, side, wall, area, high: m[1] - f.base}); for (const p of q) pos.push(p[0] + n[0] * .06, p[1] + n[1] * .06, p[2] + n[2] * .06); };
+  const cut = (a, b, c, big, put, deep = 0) => { const L = [[a, b, c], [b, c, a], [c, a, b]].map(q => [Math.hypot(q[0][0] - q[1][0], q[0][1] - q[1][1], q[0][2] - q[1][2]), q]).sort((x, y) => y[0] - x[0])[0]; if (L[0] <= big || deep > 12) return put(a, b, c); const [p, q, r] = L[1], m = [0, 1, 2].map(i => (p[i] + q[i]) / 2); cut(p, m, r, big, put, deep + 1); cut(m, q, r, big, put, deep + 1); };
+  let reach = 0, full = false;
+  const shade = f => { if (f.done) return; f.done = true; const s = MODS[DESIGN.list[f.i - mine]?.m]?.s; if (f.i >= mine && s) return solid(f, s, null);
+    const l = THREE.ShapeUtils.area(f.l) < 0 ? [...f.l].reverse() : f.l, b = f.base - 2, t = f.top; for (const [p, q] of sides(l)) tri.push(p.x, b, p.y, q.x, b, q.y, q.x, t, q.y, p.x, b, p.y, q.x, t, q.y, p.x, t, p.y); for (const [i, j, k] of THREE.ShapeUtils.triangulateShape(l, [])) tri.push(l[i].x, t, l[i].y, l[j].x, t, l[j].y, l[k].x, t, l[k].y); };
+  const solid = (f, s, put) => { const b = DESIGN.list[f.i - mine], a = turned(b), co = Math.cos(a), si = Math.sin(a), T = s.tri, at = i => [f.c.x + T[i] * co - T[i + 2] * si, f.base + T[i + 1], f.c.y + T[i] * si + T[i + 2] * co]; for (let i = 0; i < T.length; i += 9) { const q = [at(i), at(i + 3), at(i + 6)]; put ? put(...q) : tri.push(...q[0], ...q[1], ...q[2]); } };
+  for (const f of [...sub, ...F.filter(f => !chosen.has(f))]) {
+    if (!chosen.has(f) && (f.d > 200 || info.length > room)) { full ||= info.length > room; break; } const fine = chosen.has(f) ? (phone ? 2.5 : 1.6) : 3, s = MODS[DESIGN.list[f.i - mine]?.m]?.s; if (!chosen.has(f)) reach = Math.max(reach, f.d);
+    if (f.i >= mine && s) { const big = s.tri.length / 9 > 15000 ? 1e9 : Math.max(1.5, Math.sqrt(s.area / 300)); solid(f, s, (a, b, c) => { const u = new THREE.Vector3(b[0] - a[0], b[1] - a[1], b[2] - a[2]).cross(new THREE.Vector3(c[0] - a[0], c[1] - a[1], c[2] - a[2])); if (u.length() < 1e-4) return; u.normalize(); const n = [u.x, u.y, u.z]; cut(a, b, c, big, (p, q, r) => patch(p, q, r, null, n, f, '', -1, true)); }); continue; }
+    const l = THREE.ShapeUtils.area(f.l) < 0 ? [...f.l].reverse() : f.l;
+    for (const [p, q] of sides(l)) {
+      const L = p.distanceTo(q); if (L < .3) continue; const n = [(q.y - p.y) / L, 0, -(q.x - p.x) / L], g = Math.max(f.base, Math.min(f.top - 1, G.at((p.x + q.x) / 2, (p.y + q.y) / 2))), w = Math.max(1, Math.round(L / fine)), h = Math.max(1, Math.round((f.top - g) / fine)), side = sideOf(...n), P = (i, j) => [p.x + (q.x - p.x) * i / w, g + (f.top - g) * j / h, p.y + (q.y - p.y) * i / w];
+      const id = edges.push({p, q, g, top: f.top, n, side, f, L}) - 1; for (let i = 0; i < w; i++) for (let j = 0; j < h; j++) patch(P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1), n, f, side, id);
+    }
+    for (const t of THREE.ShapeUtils.triangulateShape(l, [])) { const v = t.map(i => [l[i].x, f.top, l[i].y]); cut(...v, fine * 1.5, (a, b, c) => patch(a, b, c, null, [0, 1, 0], f, 'Roof', -1)); }
+  }
+  // a building far away only matters if it is tall enough to reach the sun's path
+  const R = Math.max(reach, ...sub.map(f => f.d), 20); for (const f of F) if (f.d < R + 30 + (f.top - G.lo) * 12) shade(f);
+  return {tri: Float32Array.from(tri), pts: Float32Array.from(pts), nor: Float32Array.from(nor), two: Uint8Array.from(two), pos: Float32Array.from(pos), info, edges, sub: chosen, name, R: Math.round(R / 10) * 10};
+}
+function sunDirs() { // 24 moments of the 21st of every month, each standing for its share of the day and of the month. The sky is brighter near the sun (Hay and Davies, 1980)
+  const dirs = [], month = [], step = [], beam = [], days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]; let sky = 0, ghi = 0, all = 0;
+  for (let m = 0; m < 12; m++) { const d = sunDay(m), N = 24, s = (d.set - d.rise) / N; for (let t = 0; t < N; t++) { const h = d.rise + (t + .5) * s, p = sunAt(m, h), i = Math.floor(h), e0 = strength.beam[m][i], k = s * days[m] / 1000, e = e0 * k; if (p.y <= 0) continue; const glow = e0 / 1361 * strength.sky[m][i] * k; dirs.push(p.x, p.y, p.z); month.push(m); step.push(s); beam.push(e + glow / Math.max(.09, p.y)); ghi += e * p.y; sky -= glow; all += glow; } sky += strength.sky[m].reduce((a, v) => a + v, 0) / 1000 * days[m]; }
+  return {dirs: Float32Array.from(dirs), month: Uint8Array.from(month), step: Float32Array.from(step), beam: Float32Array.from(beam), sky, ghi: ghi + sky + all};
+}
+async function wallsChanged() {
+  const out = $('#v3-wallsite'); if (!SUN.on || !SUN.map) { stopWalls(); for (const k of ['wallsMesh', 'hotMesh']) if (model[k]) model[k].visible = false; out.innerHTML = ''; $('#v3-sunpick').textContent = ''; return; }
+  if (model.walls) return paintWalls(); if (crew.length) return; const run = ++wallRun, ok = () => run === wallRun && SUN.on && SUN.map && model.group; crew = [null];
+  const say = p => { if (ok()) out.innerHTML = `<p role="status">Following the sun around the buildings… ${Math.round(p * 100)}%</p>`; }; say(0); $('#v3-sunpick').textContent = '';
+  try {
+    strength ||= await (await load('sunheat.json')).json(); await new Promise(f => setTimeout(f, 40)); if (!ok()) return;
+    const W = wallPatches(), N = W.info.length; if (!N) { crew = []; model.walls = {none: true}; return paintWalls(); } const n = Math.min(4, Math.max(1, (navigator.hardwareConcurrency || 2) - 1), Math.ceil(N / 2000)), done = Array(n).fill(0), base = {...sunDirs(), tri: W.tri, land: {n: G.n, half: G.half, hi: G.hi, h: G.h}};
+    crew = []; W.hours = new Float32Array(N * 12); W.heat = new Float32Array(N); W.seen = new Float32Array(N); W.warm = new Float32Array(N);
+    await Promise.all(done.map((_, k) => new Promise((yes, no) => { // every n-th patch to each worker, so that they finish together
+      const ids = []; for (let i = k; i < N; i += n) ids.push(i); const pick3 = a => { const o = new Float32Array(ids.length * 3); ids.forEach((i, j) => o.set(a.subarray(i * 3, i * 3 + 3), j * 3)); return o; }, w = new Worker(new URL('./sunwalls.js?v=6.4', import.meta.url)); crew.push(w);
+      w.onerror = e => no(e); w.onmessage = ({data: d}) => { if (d.p != null) { done[k] = d.p; return say(mean(done)); } ids.forEach((i, j) => { W.hours.set(d.hours.subarray(j * 12, j * 12 + 12), i * 12); W.heat[i] = d.heat[j]; W.seen[i] = d.seen[j]; W.warm[i] = d.warm[j]; W.nor.set(d.nor.subarray(j * 3, j * 3 + 3), i * 3); if (!W.info[i].side) W.info[i].side = sideOf(...d.nor.subarray(j * 3, j * 3 + 3)); }); w.terminate(); yes(); };
+      w.postMessage({...base, pts: pick3(W.pts), nor: pick3(W.nor), two: Uint8Array.from(ids, i => W.two[i])}); })));
+    if (!ok()) return; crew = []; model.walls = W; paintWalls();
+  } catch (e) { console.error(e); if (run === wallRun) { stopWalls(); out.innerHTML = '<p>The sun on the walls could not be worked out in this browser.</p>'; } }
+}
+function paintWalls() {
+  const W = model.walls, out = $('#v3-wallsite'), heat = SUN.look === 'heat'; if (W.none) { out.innerHTML = '<p>No buildings are mapped near this spot.</p>'; return; }
+  if (!model.wallsMesh) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(W.pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(W.pos.length), 3));
+    const line = []; for (const e of W.edges) line.push(e.p.x, e.top + .1, e.p.y, e.q.x, e.top + .1, e.q.y, e.p.x, e.g, e.p.y, e.p.x, e.top, e.p.y); const l = new THREE.BufferGeometry(); l.setAttribute('position', new THREE.Float32BufferAttribute(line, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({vertexColors: true, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -2})), o = new THREE.Group(); o.add(m, new THREE.LineSegments(l, new THREE.LineBasicMaterial({color: '#2b2436', transparent: true, opacity: .45}))); model.group.add(model.wallsMesh = o); }
+  const key = (heat ? HEAT : HOURS).map(b => [b[0], new THREE.Color(b[1])]), v = i => heat ? W.heat[i] : W.hours[i * 12 + SUN.m], c = model.wallsMesh.children[0].geometry.attributes.color; W.info.forEach((q, i) => { const t = key.find(b => v(i) < b[0])[1]; for (let j = q.at; j < q.at + q.n; j++) c.setXYZ(j, t.r, t.g, t.b); }); c.needsUpdate = true; model.wallsMesh.visible = SHOW.buildings;
+  // the answer: which side of the building takes the most sun. Parts hidden inside a neighbour are left out
+  const all = {}, wall = new Map(); W.info.forEach((q, i) => { if (!(W.seen[i] > 0) || !q.side || W.sub.size && !W.sub.has(q.f)) return; const a = all[q.side] ||= {m2: 0, h: 0, k: 0, w: 0}; a.m2 += q.area; a.h += q.area * W.hours[i * 12 + SUN.m]; a.k += q.area * W.heat[i]; a.w += q.area * W.warm[i]; if (q.wall >= 0) { const w = wall.get(q.wall) || {m2: 0, k: 0}; w.m2 += q.area; w.k += q.area * W.heat[i]; wall.set(q.wall, w); } });
+  const S = SIDES.filter(s => all[s]?.m2 > 1).map(s => ({s, h: all[s].h / all[s].m2, k: all[s].k / all[s].m2, w: all[s].w / all[s].m2})), walls = S.filter(q => q.s !== 'Roof'), val = q => heat ? q.k : q.h, most = [...walls].sort((a, b) => b.k - a.k)[0], warm = [...walls].sort((a, b) => b.w - a.w)[0], top = Math.max(...S.map(val), .1), f = q => heat ? (Math.round(q.k / 10) * 10).toLocaleString('en-IN') : half(q.h) + ' h';
+  let hot = null; if (W.sub.size) { const big = [...wall].filter(([id, w]) => w.m2 > 6 && W.edges[id].L > 2); for (const [id, w] of big) if (!hot || w.k / w.m2 > hot.k) hot = {id, k: w.k / w.m2}; }
+  drop(model.hotMesh); model.hotMesh = null; if (hot) { const e = W.edges[hot.id], g = new THREE.Group(), m = new THREE.MeshBasicMaterial({color: '#ffffff'}), P = [[e.p, e.g], [e.q, e.g], [e.q, e.top], [e.p, e.top]].map(([p, y]) => new THREE.Vector3(p.x + e.n[0] * .3, y + .1, p.y + e.n[2] * .3)); P.forEach((a, i) => { const b = P[(i + 1) % 4], t = new THREE.Mesh(new THREE.CylinderGeometry(.22, .22, a.distanceTo(b), 6), m); t.position.copy(a).add(b).multiplyScalar(.5); t.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.clone().sub(a).normalize()); g.add(t); }); g.visible = SHOW.buildings; model.group.add(model.hotMesh = g); }
+  const TIP = {West: 'This is low afternoon sun, so a flat ledge above a window helps little. Use upright fins, a deep screen, or climbers on a frame.', East: 'This is low morning sun. Use upright fins, a screen, or climbers on a frame.', South: 'The sun is higher here, so a ledge (chajja) above each window works well.', North: 'This side gets sun mainly in summer. Light shading is enough.'};
+  out.innerHTML = `<p><b>${W.name || `Buildings within ${W.R} m`}: ${heat ? 'heat from the sun in a year' : `hours of sun, 21 ${MON[SUN.m]}`}</b></p><div class="v3-faces">${S.map(q => `<div><span>${q.s}</span><i><b style="width:${Math.max(2, val(q) / top * 100)}%;background:${(heat ? HEAT : HOURS).find(b => val(q) < b[0])[1]}"></b></i><em>${f(q)}</em></div>`).join('')}</div>${most ? `<p><b>Most sun in the hot months, March to May: the ${all.Roof && S[0].w > warm.w ? 'roof, then the ' : ''}${warm.s.toLowerCase()} walls.</b> ${TIP[warm.s]}</p><p>${most === warm ? 'They also get the most over the whole year.' : `Over the whole year the ${most.s.toLowerCase()} walls get the most, much of it in winter. ${most.s === 'South' ? TIP.South : ''}`}${hot ? ' The single wall with the most in a year has a white frame.' : ''}</p>` : ''}<p class="soft">Averages for each side. Click a wall or roof to read its value. ${W.sub.size ? `Buildings within about ${W.R} m are coloured. ` : ''}Most building heights are estimates, and a wrong height gives wrong shade.</p>`; draw();
+}
+function readWall(e) { // the value under the pointer
+  if (!model.walls?.info || !model.wallsMesh?.visible || sketch) return; const b = renderer.domElement.getBoundingClientRect(), r = new THREE.Raycaster(); r.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), camera);
+  const h = r.intersectObject(model.wallsMesh.children[0])[0], W = model.walls, I = W.info; if (!h) return; let a = 0, z = I.length - 1; while (a < z) { const m = a + z + 1 >> 1; if (I[m].at <= h.faceIndex * 3) a = m; else z = m - 1; }
+  const q = I[a]; $('#v3-sunpick').textContent = `${q.side || 'Underside'}${q.side && q.side !== 'Roof' ? ' wall' : ''}, ${Math.round(q.high)} m up: ${W.hours[a * 12 + SUN.m].toFixed(1)} hours of sun on 21 ${MON[SUN.m]}, ${(Math.round(W.heat[a] / 10) * 10).toLocaleString('en-IN')} kWh per sq m in a year.`;
+}
+/* the path of the sun over the site: June, March and September, December, and the chosen month */
+const TAGS = {}, tag = (t, size) => { if (!TAGS[t]) { const c = document.createElement('canvas'); c.width = 256; c.height = 64; const g = c.getContext('2d'); g.font = '600 40px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 8; g.strokeStyle = '#f4f1e8'; g.strokeText(t, 128, 32); g.fillStyle = '#5a2418'; g.fillText(t, 128, 32); TAGS[t] = new THREE.CanvasTexture(c); TAGS[t].colorSpace = THREE.SRGBColorSpace; } const s = new THREE.Sprite(new THREE.SpriteMaterial({map: TAGS[t], transparent: true, depthTest: false})); s.renderOrder = 6; s.scale.set(size * 4, size, 1); return s; };
+function drawPath() {
+  drop(model.pathMesh); model.pathMesh = null; if (!SUN.on || !SUN.path) return; const g = new THREE.Group(), R = Math.min(G.R * .8, 210), y0 = G.at(0, 0) + 1, at = (m, h, k = R) => { const p = sunAt(m, h); return new THREE.Vector3(p.x * k, y0 + Math.max(0, p.y) * k, p.z * k); };
+  const line = (v, color, o = 1) => g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(v), new THREE.LineBasicMaterial({color, transparent: true, opacity: o}))), ring = k => Array.from({length: 97}, (_, i) => new THREE.Vector3(Math.sin(i / 48 * Math.PI) * k, y0, Math.cos(i / 48 * Math.PI) * k)); line(ring(R), '#8a3a28', .8); line(ring(R * 1.04), '#8a3a28', .8);
+  for (let i = 0; i < 36; i++) { const a = i * Math.PI / 18, k = i % 9 ? 1.07 : 1.1; line([new THREE.Vector3(Math.sin(a) * R * 1.04, y0, Math.cos(a) * R * 1.04), new THREE.Vector3(Math.sin(a) * R * k, y0, Math.cos(a) * R * k)], '#8a3a28', .8); }
+  for (const [t, x, z] of [['N', 0, -1], ['E', 1, 0], ['S', 0, 1], ['W', -1, 0]]) { const s = tag(t, R * .09); s.position.set(x * R * 1.17, y0 + R * .03, z * R * 1.17); g.add(s); }
+  const arc = m => { const d = sunDay(m); return Array.from({length: 65}, (_, i) => at(m, d.rise + (d.set - d.rise) * i / 64)); };
+  for (const [m, t] of [[5, '21 Jun'], [2, '21 Mar'], [11, '21 Dec']]) { line(arc(m), '#8a3a28', .6); const s = tag(t, R * .06); s.position.copy(at(m, sunDay(m).noon)).add(new THREE.Vector3(0, R * .04, 0)); g.add(s); }
+  for (let h = 6; h < 20; h++) { const v = []; for (let m = 0; m < 12; m++) if (sunAt(m, h).y > 0) v.push(at(m, h)); if (v.length > 2) line(v.length === 12 ? [...v, v[0]] : v, '#8a3a28', .25); }
+  const d = sunDay(SUN.m), gold = new THREE.MeshBasicMaterial({color: '#f2a91e'}), tube = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(arc(SUN.m)), 64, R * .004, 5), gold); g.add(tube); const dot = new THREE.SphereGeometry(R * .011, 10, 8); for (let h = Math.ceil(d.rise); h < d.set; h++) { const o = new THREE.Mesh(dot, gold); o.position.copy(at(SUN.m, h)); g.add(o); }
+  const ball = new THREE.Mesh(new THREE.SphereGeometry(R * .032, 20, 14), new THREE.MeshBasicMaterial({color: '#ffcf33'})); ball.position.copy(at(SUN.m, SUN.h)); g.add(ball); model.group.add(model.pathMesh = g);
+}
 /* ---------- suggested native plants on the plot ---------- */
 const PLANTS = {on: false, seed: 3}, TINT = ['#1f6f4a', '#d98a2b', '#8fbf3f', '#b0497a', '#3f8fa8', '#e2c23c', '#7a5bb0', '#c9563c'];
 const grown = t => t.h.length > 1 ? (t.h[0] + t.h[1]) / 2 : t.h[0]; // the middle of the recorded range
@@ -282,7 +370,7 @@ function wrongShape(l, skip = -1) {
 }
 const standsAt = l => { let b = Infinity; for (const p of l) b = Math.min(b, G.at(p.x, p.y)); return b; };
 function placeDesign() { // hand the proposed buildings to the sun and planting sums
-  model.mine = DESIGN.list.map(flat); model.foot = [...model.foot0, ...model.mine.map((l, i) => { const b = DESIGN.list[i], s = MODS[b.m]?.s; if (!s) return [l, standsAt(l) + highOf(b), true]; const base = standsAt(l), m = middle(l), a = turned(b), co = Math.cos(a), si = Math.sin(a); return [l, base + s.high, true, (x, z) => { const u = x - m.x, v = z - m.y, y = s.over(u * co + v * si, v * co - u * si); return y > 1 ? base + y : null; }]; })]; model.over = model.foot.slice(model.foot0.length).map(f => f[3]); model.roof = model.year = model.hours = null;
+  model.mine = DESIGN.list.map(flat); model.foot = [...model.foot0, ...model.mine.map((l, i) => { const b = DESIGN.list[i], s = MODS[b.m]?.s; if (!s) return [l, standsAt(l) + highOf(b), true]; const base = standsAt(l), m = middle(l), a = turned(b), co = Math.cos(a), si = Math.sin(a); return [l, base + s.high, true, (x, z) => { const u = x - m.x, v = z - m.y, y = s.over(u * co + v * si, v * co - u * si); return y > 1 ? base + y : null; }]; })]; model.over = model.foot.slice(model.foot0.length).map(f => f[3]); model.roof = model.year = model.hours = null; dropWalls();
 }
 const drop = o => { if (!o) return; o.traverse(q => { q.geometry?.dispose(); q.material?.dispose(); q.isInstancedMesh && q.dispose(); }); model.group.remove(o); };
 function drawDesign() {
@@ -420,7 +508,7 @@ function sketchClick(e) {
   const p = squared(g); if (!inPlot(p)) return drawSketch('That corner is outside your plot.'); if (sketch.pts.length && p.distanceTo(sketch.pts.at(-1)) < .5) return; sketch.pts.push(p); sketch.at = null; drawSketch();
 }
 function designControls(c) {
-  let down = null; c.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; }); c.addEventListener('pointerup', e => { if (sketch && down && e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) sketchClick(e); down = null; });
+  let down = null; c.addEventListener('pointerup', e => { if (!sketch && down && e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) readWall(e); }); c.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY]; }); c.addEventListener('pointerup', e => { if (sketch && down && e.button === 0 && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 6) sketchClick(e); down = null; });
   c.addEventListener('pointermove', e => { if (!sketch || e.buttons || e.pointerType === 'touch') return; const g = groundAt(e); if (g) { sketch.at = sketch.move != null ? g : squared(g); drawSketch(); } });
   $('#v3-undo').onclick = () => { sketch.pts.pop(); sketch.at = null; drawSketch(); }; $('#v3-finish').onclick = finishSketch; $('#v3-cancel').onclick = () => { endSketch(); $('#v3-build').open = true; };
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && sketch) endSketch(); });
@@ -438,8 +526,8 @@ let playing = 0;
 function sunChanged(monthToo) {
   if (SUN.on) getHaze();
   if (!model.group) return; const d = sunDay(SUN.m); SUN.h = Math.max(Math.ceil(d.rise * 6 + .5) / 6, Math.min(Math.floor(d.set * 6 - .5) / 6, SUN.h));
-  $('#v3-sunon').checked = SUN.on; $('#v3-sunmap').checked = SUN.map; $('#v3-month').value = SUN.m; $('#v3-sunbody').classList.toggle('off', !SUN.on);
-  if (SUN.on) { sunText(); if (monthToo) { sunSite(); if (SUN.map && model.hours?.m !== SUN.m) hoursMap(); } sunKey(); }
+  $('#v3-sunon').checked = SUN.on; $('#v3-sunlook').value = SUN.look; $('#v3-sunpath').checked = SUN.path; $('#v3-month').value = SUN.m; $('#v3-sunbody').classList.toggle('off', !SUN.on);
+  if (!SUN.on) wallsChanged(); drawPath(); if (SUN.on) { sunText(); if (monthToo) { sunSite(); if (SUN.look === 'hours' && model.hours?.m !== SUN.m) hoursMap(); wallsChanged(); } sunKey(); }
   model.treesMesh.visible = SHOW.trees && !SUN.map && !sketch; // the hours leave trees out, so hide them there
   if (monthToo) paintGround(); light(); draw();
 }
@@ -453,7 +541,8 @@ function sunControls() {
   $('#v3-sun').ontoggle = e => { alone(e); if (e.target.open && !SUN.on && !SUN.seen) { SUN.on = SUN.seen = true; sunChanged(true); } };
   $('#v3-panel').ontoggle = alone; windControls(alone);
   $('#v3-sunon').onchange = e => { SUN.on = e.target.checked; if (!SUN.on) { SUN.map = false; stopPlay(); } sunChanged(true); };
-  $('#v3-sunmap').onchange = e => { SUN.map = e.target.checked; if (SUN.map) { stopPlay(); if (WIND.on) { WIND.on = false; windChanged(); } } sunChanged(true); };
+  $('#v3-sunpath').onchange = e => { SUN.path = e.target.checked; drawPath(); draw(); };
+  $('#v3-sunlook').onchange = e => { const first = !SUN.map; SUN.look = e.target.value; if (SUN.map && first && !plot) closer(); else if (SUN.map && first) toPlot(); if (SUN.map) { stopPlay(); if (WIND.on) { WIND.on = false; windChanged(); } } sunChanged(true); };
   $('#v3-month').onchange = e => { SUN.m = +e.target.value; sunChanged(true); };
   $('#v3-hour').oninput = e => { stopPlay(); SUN.h = +e.target.value; sunChanged(); };
   $('#v3-play').onclick = () => { if (playing) return stopPlay(); if (SUN.map) { SUN.map = false; sunChanged(true); } const d = sunDay(SUN.m); if (SUN.h > d.set - .5) SUN.h = d.rise; $('#v3-play').textContent = 'Stop'; playing = setInterval(() => { SUN.h += 1 / 12; if (!open || SUN.h >= d.set - .1) stopPlay(); sunChanged(); }, 90); };
@@ -549,7 +638,7 @@ function windControls(alone) {
   $('#v3-windmap').onchange = e => { WIND.map = e.target.checked; showWind(); };
   $('#v3-sea').onchange = $('#v3-day').onchange = () => { WIND.set = $('#v3-sea').value + ' ' + $('#v3-day').value; windChanged(); };
 }
-function wipe() { cancelAnimationFrame(air); WIND.job?.terminate(); WIND.job = WIND.res = null; if (!model.group) return; model.group.traverse(o => { o.geometry?.dispose(); if (o.material) { o.material.map?.dispose(); o.material.dispose(); } o.isInstancedMesh && o.dispose(); }); scene.remove(model.group); model = {}; }
+function wipe() { cancelAnimationFrame(air); stopWalls(); WIND.job?.terminate(); WIND.job = WIND.res = null; if (!model.group) return; model.group.traverse(o => { o.geometry?.dispose(); if (o.material) { o.material.map?.dispose(); o.material.dispose(); } o.isInstancedMesh && o.dispose(); }); scene.remove(model.group); model = {}; }
 
 function home(top) {
   const R = G.R, y = G.at(0, 0), wide = Math.max(1, 1.45 / camera.aspect); controls.target.set(0, y, R * .04);
@@ -567,12 +656,12 @@ function start() {
   new ResizeObserver(fit).observe(stage);
   sunControls(); designControls(c); $('#v3-base').hidden = !HAS_SAT; $('#v3-base').onclick = e => { const b = e.target.closest('[data-base]')?.dataset.base; if (b) setBase(b); };
   $('#v3-tools').onclick = e => { const a = e.target.closest('[data-v3]')?.dataset.v3; if (a === 'home') home(); if (a === 'top') home(true); if (a === 'save') save(); };
-  $('#v3-layers').onchange = e => { const k = e.target.value; SHOW[k] = e.target.checked; if (model[k + 'Mesh']) { model[k + 'Mesh'].visible = SHOW[k]; renderer.shadowMap.needsUpdate = true; } else paintGround(); draw(); };
+  $('#v3-layers').onchange = e => { const k = e.target.value; SHOW[k] = e.target.checked; if (k === 'buildings') for (const w of ['wallsMesh', 'hotMesh']) if (model[w]) model[w].visible = SHOW[k] && SUN.map; if (model[k + 'Mesh']) { model[k + 'Mesh'].visible = SHOW[k]; renderer.shadowMap.needsUpdate = true; } else paintGround(); draw(); };
 }
 const credit = () => 'Buildings © OpenStreetMap, Google, Microsoft, by VIDA · Roads © OpenStreetMap' + (onPhoto() ? ` · Picture: ${SAT.by}` : ' · Land cover: Meta and WRI, Sentinel-2 2026, ESA');
 function picture3d() { // the view with its credits written underneath
   renderer.render(scene, camera); const c = renderer.domElement, o = document.createElement('canvas'), f = Math.max(13, Math.min(26, c.width / 85)), g = o.getContext('2d');
-  o.width = c.width; o.height = c.height + Math.round(f * 2); g.fillStyle = '#FBFAF6'; g.fillRect(0, 0, o.width, o.height); g.drawImage(c, 0, 0); g.fillStyle = '#46453E'; g.font = `${f}px sans-serif`; g.fillText(`BIO·X draft · ${DESIGN.list.length ? 'Blue: proposed building, a sketch · ' : ''}${SUN.on ? (SUN.map ? 'Hours of sun, ' : 'Sun at ' + clock(SUN.h) + ', ') + '21 ' + MON[SUN.m] + ' · ' : ''}${WIND.res ? `Wind from the ${wayOf(windData[WIND.set].dir)}, ${WIND.set.replace('after ', 'October and November ')}, simplified simulation · ` : ''}${PLANTS.on && model.plants?.P?.length ? 'Suggested plants, fully grown, not reviewed · ' : ''}${credit()}`, f, c.height + f * 1.35, o.width - f * 2); return o;
+  o.width = c.width; o.height = c.height + Math.round(f * 2); g.fillStyle = '#FBFAF6'; g.fillRect(0, 0, o.width, o.height); g.drawImage(c, 0, 0); g.fillStyle = '#46453E'; g.font = `${f}px sans-serif`; g.fillText(`BIO·X draft · ${DESIGN.list.length ? 'Blue: proposed building, a sketch · ' : ''}${SUN.on ? (SUN.look === 'heat' ? 'Heat from the sun in a year, kWh per sq m, estimate; sun path ' : SUN.map ? 'Hours of direct sun, clear day, ' : 'Sun at ' + clock(SUN.h) + ', ') + '21 ' + MON[SUN.m] + ' · ' : ''}${WIND.res ? `Wind from the ${wayOf(windData[WIND.set].dir)}, ${WIND.set.replace('after ', 'October and November ')}, simplified simulation · ` : ''}${PLANTS.on && model.plants?.P?.length ? 'Suggested plants, fully grown, not reviewed · ' : ''}${credit()}`, f, c.height + f * 1.35, o.width - f * 2); return o;
 }
 function save() { const a = document.createElement('a'); a.download = `BIO-X 3D ${site.lat.toFixed(4)} ${site.lon.toFixed(4)}${onPhoto() ? ' satellite' : ''}.png`; a.href = picture3d().toDataURL('image/png'); a.click(); }
 function markBase() { document.querySelectorAll('#v3-base button').forEach(b => { const on = b.dataset.base === base; b.classList.toggle('active', on); b.setAttribute('aria-pressed', on); }); }
